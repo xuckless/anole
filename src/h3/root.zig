@@ -5,8 +5,8 @@
 //! names as `anole.h2`), and `Endpoint`, the QUIC server endpoint the
 //! server runs, for full control.
 //!
-//! Underneath: ngtcp2 1.25.0 (QUIC transport, from Anole's xuckless/ngtcp2
-//! fork) with its BoringSSL crypto helper, and nghttp3 1.18.0 (HTTP/3 +
+//! Underneath: ngtcp2 1.26.0 (QUIC transport, from Anole's xuckless/ngtcp2
+//! fork) with its BoringSSL crypto helper, and nghttp3 1.19.0 (HTTP/3 +
 //! QPACK, from Anole's xuckless/nghttp3 fork), all MIT. WebTransport's
 //! streams and datagrams sit beside nghttp3 (`anole.webtransport`).
 const std = @import("std");
@@ -53,7 +53,7 @@ pub const AltSvc = @import("alt_svc.zig").Result;
 pub const Rebind = @import("client.zig").Rebind;
 
 /// The libraries under HTTP/3 in this build, as
-/// "ngtcp2/1.25.0 nghttp3/1.18.0". `anole.h2.version()` has the same shape.
+/// "ngtcp2/1.26.0 nghttp3/1.19.0". `anole.h2.version()` has the same shape.
 pub fn version() []const u8 {
     return "ngtcp2/" ++ ngtcp2.c.NGTCP2_VERSION ++ " nghttp3/" ++ nghttp3.c.NGHTTP3_VERSION;
 }
@@ -73,9 +73,9 @@ test "h3.version() names the pinned ngtcp2 and nghttp3, and the libraries match 
     // The libraries linked are the ones the translated headers describe.
     try std.testing.expectEqual(@as(c_int, c.NGTCP2_VERSION_NUM), qi.*.version_num);
     try std.testing.expectEqual(@as(c_int, h.NGHTTP3_VERSION_NUM), hi.*.version_num);
-    try std.testing.expectEqualStrings("1.25.0", ngtcp2Version());
-    try std.testing.expectEqualStrings("1.18.0", nghttp3Version());
-    try std.testing.expectEqualStrings("ngtcp2/1.25.0 nghttp3/1.18.0", version());
+    try std.testing.expectEqualStrings("1.26.0", ngtcp2Version());
+    try std.testing.expectEqualStrings("1.19.0", nghttp3Version());
+    try std.testing.expectEqualStrings("ngtcp2/1.26.0 nghttp3/1.19.0", version());
 }
 
 test "ngtcp2/nghttp3 struct layouts match the C compiler" {

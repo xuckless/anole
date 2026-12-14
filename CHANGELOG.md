@@ -13,6 +13,7 @@ breaking changes are listed anyway.
 
 ### Changed
 
+- HTTP/3 runs on ngtcp2 1.26.0 and nghttp3 1.19.0, with fixes to probe retransmission, path validation and closing a connection early in the handshake.
 - Also updated: libdeflate 1.27, hiredis 1.5.1, upb from protobuf 37.0.
 - With the new BoringSSL, a TLS server picks the key-exchange group by its own preference order instead of the client's.
 
