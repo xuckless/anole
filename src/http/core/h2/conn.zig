@@ -1151,10 +1151,10 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
         /// Closes our streams above `last` as REFUSED_STREAM, remembered as
         /// reset by us (what the server still sends on them is ignored).
         /// One walk: `closeStream` only removes the stream from the table,
-        /// and the removal's backward shift moves the rest of its run one
-        /// slot back, into the slot just read, so that slot is read again
-        /// (StreamTable.next). What wraps past the end lands in slots
-        /// already read, whose streams above `last` are gone.
+        /// and the removal's backward shift may fill the slot just read from
+        /// later in its run, so that slot is read again (StreamTable.next).
+        /// What wraps past the end comes from slots already read, whose
+        /// streams above `last` are gone.
         fn refuseAbove(c: *Self, last: u31) void {
             var i: usize = 0;
             while (c.table.next(&i)) |s| {
