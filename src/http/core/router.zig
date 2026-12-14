@@ -488,10 +488,11 @@ pub fn Router(comptime Ctx: type) type {
                 if (req.params.count() >= req._config.max_param_count) {
                     return error.TooManyParams;
                 }
-                try req.params.map.put(req.arena, c.param_name.?, current_segment);
+                const before = req.params.count();
+                try req.params.put(req.arena, c.param_name.?, current_segment);
                 const result = try matchRecursive(c, req, path, segments, index + 1);
                 if (result != null) return result;
-                _ = req.params.map.remove(c.param_name.?); // backtrack
+                req.params.entries.shrinkRetainingCapacity(before); // backtrack
             }
 
             // 3. Try wildcard child (lowest precedence)
@@ -505,7 +506,7 @@ pub fn Router(comptime Ctx: type) type {
                 const start = @intFromPtr(current_segment.ptr) - @intFromPtr(path.ptr);
                 std.debug.assert(start < path.len);
                 const remaining = path[start..];
-                try req.params.map.put(req.arena, c.param_name.?, remaining);
+                try req.params.put(req.arena, c.param_name.?, remaining);
                 return c;
             }
 
@@ -515,7 +516,7 @@ pub fn Router(comptime Ctx: type) type {
         pub fn findHandler(self: *const Self, req: *Request) !?Route {
             req.route = null;
             // Strip query parameters from URL and parse them
-            req.query.map.clearRetainingCapacity();
+            req.query.entries.clearRetainingCapacity();
             const path = if (std.mem.indexOfScalar(u8, req.url, '?')) |query_start| blk: {
                 const query_string = req.url[query_start + 1 ..];
                 try parseQueryString(req, query_string);
@@ -596,7 +597,7 @@ pub fn Router(comptime Ctx: type) type {
             else
                 null;
             const path = if (std.mem.indexOfScalar(u8, req.url, '?')) |q| req.url[0..q] else req.url;
-            defer req.params.map.clearRetainingCapacity();
+            defer req.params.entries.clearRetainingCapacity();
 
             var allow: std.ArrayList(u8) = .empty;
             var has_get = false;
@@ -916,31 +917,15 @@ pub fn Router(comptime Ctx: type) type {
         fn parseQueryString(req: *Request, query_string: []const u8) !void {
             if (query_string.len == 0) return;
 
-            // Count '&' to estimate capacity (upper bound on number of key-value pairs)
-            // Number of segments = ampersands + 1
-            const ampersand_count = std.mem.count(u8, query_string, "&");
-            const max_params = @min(ampersand_count + 1, req._config.max_query_count);
-
-            // Pre-allocate capacity for the query hashmap
-            try req.query.map.ensureTotalCapacity(req.arena, @intCast(max_params));
-
             var it = std.mem.splitScalar(u8, query_string, '&');
             while (it.next()) |pair| {
                 if (pair.len == 0) continue;
+                if (req.query.count() >= req._config.max_query_count) return error.TooManyQueryParams;
 
-                // Check query count limit
-                if (req.query.count() >= req._config.max_query_count) {
-                    return error.TooManyQueryParams;
-                }
-
-                if (std.mem.indexOfScalar(u8, pair, '=')) |sep| {
-                    const key = try Request.urlUnescape(req.arena, pair[0..sep]);
-                    const value = try Request.urlUnescape(req.arena, pair[sep + 1 ..]);
-                    req.query.map.putAssumeCapacity(key, value);
-                } else {
-                    const key = try Request.urlUnescape(req.arena, pair);
-                    req.query.map.putAssumeCapacity(key, "");
-                }
+                const sep = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+                const key = try Request.urlUnescape(req.arena, pair[0..sep]);
+                const value = if (sep < pair.len) try Request.urlUnescape(req.arena, pair[sep + 1 ..]) else "";
+                try req.query.put(req.arena, key, value);
             }
         }
     };
@@ -2127,7 +2112,7 @@ test "Router: a one-parameter hit makes one arena allocation, the params map; a 
     router.get("/health", voidHandler1);
 
     // Segments live on the stack. Zero from routing would take a fixed
-    // params store: `req.params.map` starts empty on every request, so
+    // params store: `req.params` starts empty on every request, so
     // its first entry allocates.
     for ([_]struct { url: []const u8, allocations: usize }{
         .{ .url = "/users/123", .allocations = 1 },

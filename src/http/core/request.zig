@@ -2386,11 +2386,11 @@ test "Request.paramDecoded: %C3%BC, %2F, a lone %, no escapes returns the same s
         ._transport = undefined,
         ._parser = undefined,
     };
-    try req.params.map.put(arena.allocator(), "name", "J%C3%BCrgen");
-    try req.params.map.put(arena.allocator(), "path", "a%2Fb+c");
-    try req.params.map.put(arena.allocator(), "bad", "50%");
-    try req.params.map.put(arena.allocator(), "bad2", "%zz");
-    try req.params.map.put(arena.allocator(), "plain", "plain");
+    try req.params.put(arena.allocator(), "name", "J%C3%BCrgen");
+    try req.params.put(arena.allocator(), "path", "a%2Fb+c");
+    try req.params.put(arena.allocator(), "bad", "50%");
+    try req.params.put(arena.allocator(), "bad2", "%zz");
+    try req.params.put(arena.allocator(), "plain", "plain");
     try std.testing.expectEqualStrings("Jürgen", (try req.paramDecoded("name")).?);
     try std.testing.expectEqualStrings("a/b+c", (try req.paramDecoded("path")).?);
     try std.testing.expectError(error.BadRequest, req.paramDecoded("bad"));
@@ -2616,20 +2616,20 @@ test "bindPath: a value that does not fit, or breaks a rule, is NotFound and rec
     };
     var body: BindBody = .{};
     var req = body.request(arena.allocator(), "");
-    try req.params.map.put(arena.allocator(), "id", "42");
-    try req.params.map.put(arena.allocator(), "slug", "a%2Fb");
+    try req.params.put(arena.allocator(), "id", "42");
+    try req.params.put(arena.allocator(), "slug", "a%2Fb");
     const p = try req.bindPath(Path);
     try std.testing.expectEqual(@as(u64, 42), p.id);
     try std.testing.expectEqualStrings("a/b", p.slug);
 
     var b2: BindBody = .{};
     var r2 = b2.request(arena.allocator(), "");
-    try r2.params.map.put(arena.allocator(), "id", "abc");
+    try r2.params.put(arena.allocator(), "id", "abc");
     try std.testing.expectError(error.NotFound, r2.bindPath(Path));
     try std.testing.expectEqual(@as(usize, 0), r2.violations().items.len);
     var b3: BindBody = .{};
     var r3 = b3.request(arena.allocator(), "");
-    try r3.params.map.put(arena.allocator(), "id", "0");
+    try r3.params.put(arena.allocator(), "id", "0");
     try std.testing.expectError(error.NotFound, r3.bindPath(Path));
     try std.testing.expectEqual(@as(usize, 0), r3.violations().items.len);
 }

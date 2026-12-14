@@ -678,20 +678,41 @@ pub const Headers = struct {
     };
 };
 
-/// Path parameters and query string values. A string map, with typed
-/// lookups for the values that are meant to be numbers.
+/// Path parameters and query string values: a string map that keeps the
+/// order its names came in, with typed lookups for the values that are meant
+/// to be numbers. An array, searched in order: a request has a few, and
+/// hashing each name costs more.
 pub const Params = struct {
-    map: std.StringHashMapUnmanaged([]const u8) = .{},
+    /// Keys are unique: `put` replaces the value of one already there.
+    entries: std.ArrayList(Entry) = .empty,
+
+    pub const Entry = struct {
+        key: []const u8,
+        value: []const u8,
+    };
+
+    /// Sets `name` to `value`, neither copied.
+    pub fn put(self: *Params, allocator: std.mem.Allocator, name: []const u8, value: []const u8) std.mem.Allocator.Error!void {
+        for (self.entries.items) |*entry| {
+            if (!std.mem.eql(u8, entry.key, name)) continue;
+            entry.value = value;
+            return;
+        }
+        try self.entries.append(allocator, .{ .key = name, .value = value });
+    }
 
     /// The value of `name`, or null. Query values are already
     /// percent-decoded.
     pub fn get(self: Params, name: []const u8) ?[]const u8 {
-        return self.map.get(name);
+        for (self.entries.items) |entry| {
+            if (std.mem.eql(u8, entry.key, name)) return entry.value;
+        }
+        return null;
     }
 
     /// How many names there are.
     pub fn count(self: Params) usize {
-        return self.map.count();
+        return self.entries.items.len;
     }
 
     /// Null when the value is missing, or is not a `T`.
@@ -708,19 +729,18 @@ pub const Params = struct {
         return if (std.math.isFinite(value)) value else null;
     }
 
-    /// Every name and value, in no particular order.
+    /// Every name and value, in the order the names came.
     pub fn iterator(self: *const Params) Iterator {
-        return .{ .inner = self.map.iterator() };
+        return .{ .rest = self.entries.items };
     }
 
     /// Serializes as a JSON object. Keys are unique here, so unlike
     /// `Headers` every value is a plain string.
     pub fn jsonStringify(self: Params, jw: anytype) !void {
         try jw.beginObject();
-        var it = self.map.iterator();
-        while (it.next()) |entry| {
-            try jw.objectField(entry.key_ptr.*);
-            try jw.write(entry.value_ptr.*);
+        for (self.entries.items) |entry| {
+            try jw.objectField(entry.key);
+            try jw.write(entry.value);
         }
         try jw.endObject();
     }
@@ -728,28 +748,26 @@ pub const Params = struct {
     /// Yields the same `Entry` shape as `Headers.Iterator`, so a loop over
     /// either reads the same.
     pub const Iterator = struct {
-        inner: std.StringHashMapUnmanaged([]const u8).Iterator,
+        rest: []const Params.Entry,
 
-        pub const Entry = struct {
-            key: []const u8,
-            value: []const u8,
-        };
+        pub const Entry = Params.Entry;
 
-        pub fn next(self: *Iterator) ?Entry {
-            const entry = self.inner.next() orelse return null;
-            return .{ .key = entry.key_ptr.*, .value = entry.value_ptr.* };
+        pub fn next(self: *Iterator) ?Params.Entry {
+            if (self.rest.len == 0) return null;
+            defer self.rest = self.rest[1..];
+            return self.rest[0];
         }
     };
 };
 
 test "Params.getInt: null for missing, junk, negative-into-unsigned and too-wide values" {
     var params: Params = .{};
-    defer params.map.deinit(std.testing.allocator);
-    try params.map.put(std.testing.allocator, "n", "42");
-    try params.map.put(std.testing.allocator, "neg", "-1");
-    try params.map.put(std.testing.allocator, "big", "300");
-    try params.map.put(std.testing.allocator, "junk", "12abc");
-    try params.map.put(std.testing.allocator, "empty", "");
+    defer params.entries.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "n", "42");
+    try params.put(std.testing.allocator, "neg", "-1");
+    try params.put(std.testing.allocator, "big", "300");
+    try params.put(std.testing.allocator, "junk", "12abc");
+    try params.put(std.testing.allocator, "empty", "");
 
     try std.testing.expectEqual(@as(?u16, 42), params.getInt(u16, "n"));
     try std.testing.expectEqual(@as(?i32, -1), params.getInt(i32, "neg"));
@@ -764,11 +782,11 @@ test "Params.getInt: null for missing, junk, negative-into-unsigned and too-wide
 
 test "Params.getFloat: null for missing, junk, nan and inf" {
     var params: Params = .{};
-    defer params.map.deinit(std.testing.allocator);
-    try params.map.put(std.testing.allocator, "half", "0.5");
-    try params.map.put(std.testing.allocator, "nan", "nan");
-    try params.map.put(std.testing.allocator, "inf", "inf");
-    try params.map.put(std.testing.allocator, "junk", "abc");
+    defer params.entries.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "half", "0.5");
+    try params.put(std.testing.allocator, "nan", "nan");
+    try params.put(std.testing.allocator, "inf", "inf");
+    try params.put(std.testing.allocator, "junk", "abc");
 
     try std.testing.expectEqual(@as(?f64, 0.5), params.getFloat(f64, "half"));
     try std.testing.expectEqual(@as(?f64, null), params.getFloat(f64, "nan"));
@@ -779,8 +797,8 @@ test "Params.getFloat: null for missing, junk, nan and inf" {
 
 test "Params: iterator yields the same shape as Headers" {
     var params: Params = .{};
-    defer params.map.deinit(std.testing.allocator);
-    try params.map.put(std.testing.allocator, "a", "1");
+    defer params.entries.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "a", "1");
 
     var it = params.iterator();
     const entry = it.next().?;
@@ -1506,8 +1524,8 @@ test "Headers: jsonStringify of an empty map" {
 
 test "Params: JSON object of string values, {} when empty" {
     var params: Params = .{};
-    defer params.map.deinit(std.testing.allocator);
-    try params.map.put(std.testing.allocator, "a", "1");
+    defer params.entries.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "a", "1");
     try expectJson(
         \\{"a":"1"}
     , params);
