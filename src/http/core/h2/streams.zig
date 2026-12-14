@@ -2,9 +2,9 @@
 // contributors; Copyright (c) 2012 nghttp2 contributors), and the window and
 // content-length helpers and the closed-stream memory from nghttp2 (MIT,
 // Copyright (c) 2012, 2015 Tatsuhiro Tsujikawa), v1.70.0 via Anole's fork
-// xuckless/nghttp2 0f8bc1c: lib/nghttp2_map.c, lib/nghttp2_session.c (the
-// fork patch's closed-stream memory), lib/nghttp2_stream.c and
-// lib/nghttp2_http.c. See LICENSE.nghttp2 and THIRD_PARTY_NOTICES. The slab
+// xuckless/nghttp2 0f8bc1c: lib/nghttp2_map.c (its hash from master
+// e167f9a4), lib/nghttp2_session.c (the fork patch's closed-stream memory),
+// lib/nghttp2_stream.c and lib/nghttp2_http.c. See LICENSE.nghttp2 and THIRD_PARTY_NOTICES. The slab
 // is Anole's own.
 
 //! HTTP/2 stream state (research/h2h3-takeover/PLAN.md §3.1, §3.4): the
@@ -195,18 +195,17 @@ pub const Slab = struct {
     }
 };
 
-/// The live streams by ID: nghttp2_map.c (Robin Hood open addressing with a
-/// per-slot probe sequence length, 0 = empty, and backward-shift deletion:
-/// no tombstones) specialised to `u31 -> *Stream`.
+/// The live streams by ID, after nghttp2_map.c: open addressing in one
+/// allocation, its hash (fmix64 over the seeded key, 1.71) and backward-shift
+/// deletion (no tombstones), specialised to `u31 -> *Stream`.
 ///
-/// The one change is the sizing: nothing is allocated until the first
-/// insert, then 16 slots, doubling when the load would pass 1/2 (nghttp2:
-/// 7/8), and never shrinking. At 250 concurrent streams that is 512 slots
-/// of 13 B (6656 B, an 8 KiB size class); once a connection has reached its high-water mark it never
-/// rehashes again. nghttp2's resize at a probe length of 128 stays as the
-/// safety net that keeps the u8 lengths from overflowing; long probes need
-/// many IDs on one home slot, which a peer can only aim for if it knows the
-/// seed, so conn.zig takes a fresh CSPRNG seed per connection.
+/// The changes: plain linear probing without the per-slot probe lengths
+/// (stream 0 is never stored, so key 0 marks an empty slot), and the sizing.
+/// Nothing is allocated until the first insert, then 16 slots, doubling when
+/// the load would pass 1/2 (nghttp2: 7/8), and never shrinking. Only the load
+/// grows it, so the size is bounded by the streams it holds: at 250
+/// concurrent streams that is 512 slots of 12 B (6 KiB), and once a
+/// connection has reached its high-water mark it never rehashes again.
 pub const StreamTable = struct {
     gpa: Allocator,
     seed: u64,
@@ -216,23 +215,17 @@ pub const StreamTable = struct {
     size: u32 = 0,
     /// log2 of the slot count; 0 before the first insert.
     hashbits: u6 = 0,
-    // One allocation, laid out as in map_resize: vals, keys, psl.
+    // One allocation: vals, then keys.
     // SAFETY: set by the first resize; nothing reads them while hashbits is 0.
     vals: [*]*Stream = undefined,
     // SAFETY: as `vals`.
     keys: [*]u32 = undefined,
-    // SAFETY: as `vals`.
-    psl: [*]u8 = undefined,
 
     const initial_hashbits = 4; // NGHTTP2_INITIAL_HASHBITS
-    const max_psl_resize_thresh = 128; // NGHTTP2_MAX_PSL_RESIZE_THRESH
-    const hasher = 0xF1357AEA2E62A9C5; // NGHTTP2_MAP_HASHER (rustc-hash)
-    const fibo = 0x9E3779B97F4A7C15; // NGHTTP2_MAP_FIBO
-    const slot_bytes = @sizeOf(*Stream) + @sizeOf(u32) + @sizeOf(u8);
+    const slot_bytes = @sizeOf(*Stream) + @sizeOf(u32);
 
-    /// `seed` must come from a CSPRNG per connection in production (hash
-    /// flooding; nghttp2 falls back to 0 without a rand callback); tests pass
-    /// fixed ones.
+    /// `seed` must come from a CSPRNG per connection in production (the peer
+    /// picks the keys); tests pass fixed ones.
     pub fn init(gpa: Allocator, max_live: u32, seed: u64) StreamTable {
         return .{ .gpa = gpa, .max_live = max_live, .seed = seed };
     }
@@ -254,43 +247,28 @@ pub const StreamTable = struct {
     }
 
     /// map_index: a key's home slot (public for the tests' invariants).
+    /// MurmurHash3's fmix64, so which keys share a home depends on the seed
+    /// (a product of key + seed only moves every home by the same amount).
     pub fn index(t: *const StreamTable, key: u32) usize {
-        const k = (@as(u64, key) +% t.seed) *% hasher;
-        return @intCast((k *% fibo) >> @intCast(@as(u7, 64) - t.hashbits));
+        var k = key ^ t.seed;
+        k ^= k >> 33;
+        k *%= 0xFF51AFD7ED558CCD; // NGHTTP2_MAP_HASHER1
+        k ^= k >> 33;
+        k *%= 0xC4CEB9FE1A85EC53; // NGHTTP2_MAP_HASHER2
+        k ^= k >> 33;
+        return @intCast(k >> @intCast(@as(u7, 64) - t.hashbits));
     }
 
-    fn setEntry(t: *StreamTable, idx: usize, key: u32, val: *Stream, psl: usize) void {
+    /// map_insert: into the first empty slot from the key's home on. The key
+    /// must be absent (nghttp2 returns INVALID_ARGUMENT; conn.zig never
+    /// inserts twice).
+    fn place(t: *StreamTable, key: u32, val: *Stream) void {
+        const mask = t.slots() - 1;
+        var idx = t.index(key);
+        while (t.keys[idx] != 0) : (idx = (idx + 1) & mask) std.debug.assert(t.keys[idx] != key);
         t.keys[idx] = key;
         t.vals[idx] = val;
-        t.psl[idx] = @intCast(psl);
-    }
-
-    /// map_insert: returns the slot the last displaced entry landed in. The
-    /// key must be absent (nghttp2 returns INVALID_ARGUMENT; conn.zig never
-    /// inserts twice).
-    fn place(t: *StreamTable, key_in: u32, val_in: *Stream) usize {
-        var key = key_in;
-        var val = val_in;
-        var idx = t.index(key);
-        const mask = t.slots() - 1;
-        var psl: usize = 1;
-        while (true) {
-            const kpsl = t.psl[idx];
-            if (kpsl == 0) {
-                t.setEntry(idx, key, val, psl);
-                t.size += 1;
-                return idx;
-            }
-            if (psl > kpsl) {
-                std.mem.swap(u32, &key, &t.keys[idx]);
-                std.mem.swap(*Stream, &val, &t.vals[idx]);
-                const old: usize = kpsl;
-                t.psl[idx] = @intCast(psl);
-                psl = old;
-            } else std.debug.assert(t.keys[idx] != key);
-            psl += 1;
-            idx = (idx + 1) & mask;
-        }
+        t.size += 1;
     }
 
     /// map_resize.
@@ -303,16 +281,14 @@ pub const StreamTable = struct {
             .max_live = t.max_live,
             .hashbits = new_hashbits,
             // SAFETY: the buffer is aligned for pointers and has room for
-            // `len` of each array, in this order (map_resize's layout).
+            // `len` of each array, in this order.
             .vals = @ptrCast(buf.ptr),
             // SAFETY: as `vals`; 4-byte aligned after `len` pointers.
             .keys = @ptrCast(@alignCast(buf.ptr + len * @sizeOf(*Stream))),
-            .psl = buf.ptr + len * (@sizeOf(*Stream) + @sizeOf(u32)),
         };
-        @memset(new.psl[0..len], 0);
-        for (0..t.slots()) |i| {
-            if (t.psl[i] != 0) _ = new.place(t.keys[i], t.vals[i]);
-        }
+        @memset(new.keys[0..len], 0);
+        var i: usize = 0;
+        while (t.next(&i)) |s| new.place(s.id, s);
         std.debug.assert(new.size == t.size);
         if (t.hashbits != 0) t.gpa.free(buffer(t.vals, t.hashbits));
         t.* = new;
@@ -320,78 +296,63 @@ pub const StreamTable = struct {
 
     /// nghttp2_map_insert. `s.id` is the key, and must not be in the table.
     /// On an error the table is as it was: `s` is not in it, so the caller
-    /// may destroy it (nghttp2 leaves the entry in when the probe-length
-    /// resize fails, and its caller then frees the stream).
+    /// may destroy it.
     pub fn insert(t: *StreamTable, s: *Stream) Allocator.Error!void {
-        std.debug.assert(t.size < @as(u64, t.max_live) * 2);
+        std.debug.assert(s.id != 0 and t.size < @as(u64, t.max_live) * 2);
         if (t.hashbits == 0 or t.size + 1 > t.slots() / 2) {
             try t.resize(if (t.hashbits == 0) initial_hashbits else t.hashbits + 1);
         }
-        const idx = t.place(s.id, s);
-        // Resize if psl reaches a really large value, which is almost
-        // improbable, but just in case (nghttp2).
-        if (t.psl[idx] - 1 < max_psl_resize_thresh) return;
-        t.resize(t.hashbits + 1) catch |err| {
-            std.debug.assert(t.remove(s.id));
-            return err;
-        };
+        t.place(s.id, s);
+    }
+
+    /// The slot `id` is in, or null. The load is at most 1/2, so a probe
+    /// always ends at an empty slot.
+    fn find(t: *const StreamTable, id: u31) ?usize {
+        if (t.size == 0) return null;
+        const mask = t.slots() - 1;
+        var idx = t.index(id);
+        while (t.keys[idx] != 0) : (idx = (idx + 1) & mask) {
+            if (t.keys[idx] == id) return idx;
+        }
+        return null;
     }
 
     /// nghttp2_map_find.
     pub fn get(t: *const StreamTable, id: u31) ?*Stream {
-        if (t.size == 0) return null;
-        var idx = t.index(id);
-        const mask = t.slots() - 1;
-        var psl: usize = 1;
-        while (true) {
-            if (psl > t.psl[idx]) return null;
-            if (t.keys[idx] == id) return t.vals[idx];
-            psl += 1;
-            idx = (idx + 1) & mask;
-        }
+        return t.vals[t.find(id) orelse return null];
     }
 
     /// nghttp2_map_remove: backward-shift deletion. Returns whether `id` was
     /// there.
     pub fn remove(t: *StreamTable, id: u31) bool {
-        if (t.size == 0) return false;
-        var idx = t.index(id);
+        var hole = t.find(id) orelse return false;
         const mask = t.slots() - 1;
-        var psl: usize = 1;
-        while (true) {
-            if (psl > t.psl[idx]) return false;
-            if (t.keys[idx] == id) {
-                var dest = idx;
-                idx = (idx + 1) & mask;
-                while (true) {
-                    const kpsl = t.psl[idx];
-                    if (kpsl <= 1) {
-                        t.psl[dest] = 0;
-                        break;
-                    }
-                    t.setEntry(dest, t.keys[idx], t.vals[idx], kpsl - 1);
-                    dest = idx;
-                    idx = (idx + 1) & mask;
-                }
-                t.size -= 1;
-                return true;
-            }
-            psl += 1;
-            idx = (idx + 1) & mask;
+        var idx = (hole + 1) & mask;
+        while (t.keys[idx] != 0) : (idx = (idx + 1) & mask) {
+            // An entry fills the hole unless its home is past it.
+            const from_home = (idx -% t.index(t.keys[idx])) & mask;
+            if (from_home < (idx -% hole) & mask) continue;
+            t.keys[hole] = t.keys[idx];
+            t.vals[hole] = t.vals[idx];
+            hole = idx;
         }
+        t.keys[hole] = 0;
+        t.size -= 1;
+        return true;
     }
 
     /// nghttp2_map_each as a cursor, so the caller's errors propagate:
     /// `var i: usize = 0; while (t.next(&i)) |s| ...`. The table must not
     /// change during the walk, except by `remove` of the stream just
-    /// returned followed by `i -= 1` (the backward shift fills that slot
-    /// from the rest of its run; what wraps lands in slots already read).
+    /// returned followed by `i -= 1` (the backward shift only moves entries
+    /// back within the run, the first of them into that slot; what wraps
+    /// comes from slots already read).
     pub fn next(t: *const StreamTable, i: *usize) ?*Stream {
         const n = t.slots();
         while (i.* < n) {
             const at = i.*;
             i.* += 1;
-            if (t.psl[at] != 0) return t.vals[at];
+            if (t.keys[at] != 0) return t.vals[at];
         }
         return null;
     }

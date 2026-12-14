@@ -12,6 +12,7 @@ breaking changes are listed anyway.
 - **`anole.doc(texts, anole.cached(options, h))` caches** (#267): only an outermost `cached` installed the route's response cache, although the route's info and the OpenAPI document said it was cached; `doc` around `cached` on a POST route is now the same compile error as `cached` alone.
 - **A WebSocket send from a thread off zio's executors on a socket in a flush batch no longer starts a second flusher** (#270): the batch is now always held through its backstop once it has joined one, so its flusher task has one owner; before, the frames could also sit unflushed until the next send or read.
 - **A gRPC `Channel` that redials closes the connections it replaced** once the calls on them have ended (#268); it used to keep every one (sockets, buffers, QUIC state) until `close`, so a long-lived channel through GOAWAYs or network flaps grew without bound.
+- **The HTTP/2 stream table uses nghttp2 1.71's hash**, with plain linear probing: 12 bytes a slot instead of 13.
 
 ## 0.7.0 (2026-11-27)
 

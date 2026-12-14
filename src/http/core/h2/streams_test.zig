@@ -16,15 +16,16 @@ const testing = std.testing;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 
-/// Every entry sits psl-1 slots after its home slot.
-fn checkPsl(t: *const StreamTable) !void {
+/// Every entry is reachable: no empty slot between its home and its slot.
+fn checkRuns(t: *const StreamTable) !void {
     const mask = t.slots() - 1;
     var n: usize = 0;
     for (0..t.slots()) |i| {
-        if (t.psl[i] == 0) continue;
+        if (t.keys[i] == 0) continue;
         n += 1;
         try expectEqual(t.vals[i].id, t.keys[i]);
-        try expectEqual(t.psl[i] - 1, (i -% t.index(t.keys[i])) & mask);
+        var at = t.index(t.keys[i]);
+        while (at != i) : (at = (at + 1) & mask) try expect(t.keys[at] != 0);
     }
     try expectEqual(t.size, n);
 }
@@ -60,14 +61,14 @@ test "h2 streams: table insert, find, remove at load with collisions and wrap" {
     for (keys) |k| try t.insert(try slab.create(k, 0, 0));
     try expectEqual(16, t.slots());
     try expectEqual(8, t.size);
-    try checkPsl(&t);
+    try checkRuns(&t);
     for (keys) |k| try expectEqual(k, t.get(k).?.id);
     // The chain runs 15, 0, 1, ...: something wrapped.
-    try expect(t.psl[0] != 0 and t.psl[15] != 0);
+    try expect(t.keys[0] != 0 and t.keys[15] != 0);
 
     // The run fills slots 15, 0, ..., 6.
-    for (0..8) |j| try expect(t.psl[(15 + j) & 15] != 0);
-    try expectEqual(0, t.psl[7]);
+    for (0..8) |j| try expect(t.keys[(15 + j) & 15] != 0);
+    try expectEqual(0, t.keys[7]);
 
     // Remove from the middle of the chain: the rest shift back and stay
     // findable, with no tombstones.
@@ -76,20 +77,20 @@ test "h2 streams: table insert, find, remove at load with collisions and wrap" {
     try expect(!t.remove(keys[2]));
     try expect(t.get(keys[2]) == null);
     try expect(t.get(keys[6]) == null);
-    try checkPsl(&t);
+    try checkRuns(&t);
     for (keys, 0..) |k, i| {
         if (i == 2 or i == 6) continue;
         try expectEqual(k, t.get(k).?.id);
     }
     // Each removal shifted the tail back one slot: the run is 15, 0, ..., 4
     // now, and its last two slots are empty.
-    for (0..8) |j| try expectEqual(j < 6, t.psl[(15 + j) & 15] != 0);
+    for (0..8) |j| try expectEqual(j < 6, t.keys[(15 + j) & 15] != 0);
 
     // A never-seen key that shares the home is a miss, found or removed.
     while (t.index(id) != 15) id += 2;
     try expect(t.get(id) == null);
     try expect(!t.remove(id));
-    try checkPsl(&t);
+    try checkRuns(&t);
 }
 
 fn randomOps(seed: u64) !void {
@@ -138,7 +139,7 @@ fn randomOps(seed: u64) !void {
         try expectEqual(oracle.count(), t.size);
     }
 
-    try checkPsl(&t);
+    try checkRuns(&t);
     var seen: usize = 0;
     var i: usize = 0;
     while (t.next(&i)) |s| {
@@ -185,7 +186,7 @@ test "h2 streams: table grows by doubling and never shrinks" {
     }
     try expectEqual(6, counting.allocations);
     try expectEqual(512, t.slots());
-    try checkPsl(&t);
+    try checkRuns(&t);
 }
 
 fn expectEqualSlices(expected: []const usize, actual: []const usize) !void {
@@ -389,12 +390,12 @@ test "h2 streams: our own IDs don't alias their peer neighbours" {
     try expectEqual(.unknown, r.lookup(7));
 }
 
-test "h2 streams: a failed probe-length resize leaves the stream out" {
-    // 130 IDs with one home slot at 1024 slots share it at every smaller
-    // size too, so the 129th lands 128 past it and forces the resize.
-    var shape: StreamTable = .init(testing.allocator, 1000, 0);
-    shape.hashbits = 10;
-    var ids: [130]u31 = undefined;
+test "h2 streams: IDs that share a home slot neither grow the table nor share one under another seed" {
+    // The default max_concurrent_streams, all on one home at the size they
+    // need (512 slots) and so at every smaller one.
+    var shape: StreamTable = .init(testing.allocator, 250, 0);
+    shape.hashbits = 9;
+    var ids: [250]u31 = undefined;
     var n: usize = 0;
     var id: u31 = 1;
     while (n < ids.len) : (id += 2) {
@@ -405,35 +406,47 @@ test "h2 streams: a failed probe-length resize leaves the stream out" {
 
     var slab: Slab = .init(testing.allocator);
     defer slab.deinit();
-    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-    var t: StreamTable = .init(failing.allocator(), 1000, 0);
+    var t: StreamTable = .init(testing.allocator, 250, 0);
     defer t.deinit();
-    for (ids[0..128]) |k| try t.insert(try slab.create(k, 0, 0));
-    try expectEqual(256, t.slots());
-
-    // The 129th first doubles for the load (allowed), then the probe-length
-    // resize fails.
-    failing.fail_index = failing.alloc_index + 1;
-    const s = try slab.create(ids[128], 0, 0);
-    try testing.expectError(error.OutOfMemory, t.insert(s));
+    for (ids) |k| try t.insert(try slab.create(k, 0, 0));
     try expectEqual(512, t.slots());
-    try expectEqual(128, t.size);
-    try expect(t.get(ids[128]) == null);
-    try checkPsl(&t);
-    // The caller destroys it; a new stream reusing the slot is not reachable
-    // under the old ID.
-    slab.destroy(s);
-    const other = try slab.create(99999, 0, 0);
-    try expectEqual(s, other);
-    try expect(t.get(ids[128]) == null);
-    slab.destroy(other);
+    try checkRuns(&t);
+    for (ids) |k| try expectEqual(k, t.get(k).?.id);
+    for (ids[0..125]) |k| try expect(t.remove(k));
+    try checkRuns(&t);
+    for (ids, 0..) |k, i| try expectEqual(i >= 125, t.get(k) != null);
+
+    // 250 random homes in 512 slots are about 198 distinct ones.
+    for ([_]u64{ 1, 0x5eed, 0xdead_beef_cafe, std.math.maxInt(u64) }) |seed| {
+        shape.seed = seed;
+        var homes: std.StaticBitSet(512) = .empty;
+        for (ids) |k| homes.set(shape.index(k));
+        try expect(homes.count() > 150);
+    }
+}
+
+test "h2 streams: a failed resize leaves the table as it was" {
+    var slab: Slab = .init(testing.allocator);
+    defer slab.deinit();
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var t: StreamTable = .init(failing.allocator(), 100, 0);
+    defer t.deinit();
+    for (0..8) |i| try t.insert(try slab.create(@intCast(2 * i + 1), 0, 0));
+    try expectEqual(16, t.slots());
+
+    failing.fail_index = failing.alloc_index;
+    const s = try slab.create(17, 0, 0);
+    try testing.expectError(error.OutOfMemory, t.insert(s));
+    try expectEqual(16, t.slots());
+    try expectEqual(8, t.size);
+    try expect(t.get(17) == null);
+    try checkRuns(&t);
 
     failing.fail_index = std.math.maxInt(usize);
-    for (ids[128..]) |k| try t.insert(try slab.create(k, 0, 0));
-    try expectEqual(130, t.size);
-    try expect(t.slots() >= 1024);
-    try checkPsl(&t);
-    for (ids) |k| try expectEqual(k, t.get(k).?.id);
+    try t.insert(s);
+    try expectEqual(32, t.slots());
+    try expectEqual(s, t.get(17).?);
+    try checkRuns(&t);
 }
 
 test "h2 streams: sizes" {
