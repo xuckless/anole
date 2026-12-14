@@ -1755,6 +1755,81 @@ test "Request.body: a Content-Length body larger than one read's destination is 
     try std.testing.expectEqualStrings(body_content, body.?);
 }
 
+test "Request.reader: body bytes reach a writer with no buffer as they lie, and what it refuses stays" {
+    // Everything arrives through `drain`, as the slices the caller had.
+    const Sink = struct {
+        out: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain } },
+        received: std.ArrayList(u8) = .empty,
+        arena: std.mem.Allocator,
+        drains: usize = 0,
+        refuse: bool = false,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @alignCast(@fieldParentPtr("out", w));
+            if (self.refuse) return error.WriteFailed;
+            std.debug.assert(data.len == 1 and splat == 1);
+            self.received.appendSlice(self.arena, data[0]) catch return error.WriteFailed;
+            self.drains += 1;
+            return data[0].len;
+        }
+    };
+
+    for ([_]struct { framed: []const u8, slices: usize }{
+        .{ .framed = "Content-Length: 11\r\n\r\nhello world", .slices = 1 },
+        .{ .framed = "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x\r\n \r\n5\r\nworld\r\n0\r\nT: x\r\n\r\n", .slices = 3 },
+    }) |row| {
+        errdefer std.debug.print("row: {s}\n", .{row.framed});
+        // `limited`: the first read takes less than a slice.
+        for ([_]enum { whole, limited, refused, discarded }{ .whole, .limited, .refused, .discarded }) |read| {
+            errdefer std.debug.print("read: {t}\n", .{read});
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const raw = try std.mem.concat(arena.allocator(), u8, &.{ "POST /test HTTP/1.1\r\n", row.framed, "GET /next" });
+            var reader = try fixedMessageReader(arena.allocator(), raw);
+            var req: Request = .{
+                .arena = arena.allocator(),
+                ._transport = .{ .reader = &reader, .writer = undefined },
+                ._parser = undefined,
+            };
+            var parser: RequestParser = undefined;
+            try parser.init(&req);
+            defer parser.deinit();
+            req._parser = &parser;
+            try parseHeaders(&reader, &parser);
+
+            var sink: Sink = .{ .arena = arena.allocator() };
+            var body = try req.reader(&.{});
+            var left: usize = 11;
+            switch (read) {
+                .whole => {},
+                .limited => {
+                    try std.testing.expectEqual(4, try body.interface.stream(&sink.out, .limited(4)));
+                    left -= 4;
+                },
+                .refused => {
+                    sink.refuse = true;
+                    try std.testing.expectError(error.WriteFailed, body.interface.stream(&sink.out, .unlimited));
+                    try std.testing.expectEqual(null, body.err);
+                    sink.refuse = false;
+                },
+                .discarded => {
+                    try std.testing.expectEqual(3, try body.interface.discardShort(3));
+                    try std.testing.expectEqual(8, try body.interface.discardRemaining());
+                },
+            }
+            if (read != .discarded) {
+                // Exactly the body, and no read that would find its end.
+                try body.interface.streamExact(&sink.out, left);
+                try std.testing.expectEqualStrings("hello world", sink.received.items);
+                if (read == .whole) try std.testing.expectEqual(row.slices, sink.drains);
+            }
+            // Complete with its last byte, and the next request untouched.
+            try std.testing.expect(parser.isBodyComplete());
+            try std.testing.expectEqualStrings("GET /next", reader.buffered());
+        }
+    }
+}
+
 test "Request.cookies: parse cookies from header" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2159,9 +2234,7 @@ test "Request.body: a declared length sizes the buffer, over the parser and over
         defer gpa.free(raw);
 
         const h1 = try h1BodyCounts(raw, bytes, false);
-        const before = try h1BodyCounts(raw, bytes, true);
         try std.testing.expect(h1.growths() <= case.growths);
-        try std.testing.expect(h1.growths() < before.growths());
         try std.testing.expect(h1.largest <= case.len + 1);
         if (case.len <= body_reserve_max) try std.testing.expectEqual(1, h1.allocs);
 

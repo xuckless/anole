@@ -3356,15 +3356,14 @@ pub fn Server(comptime Ctx: type) type {
 
         /// Throws away the rest of a request body the handler left unread,
         /// up to `max` bytes: whether the connection can carry on. On a
-        /// frame of its own, so the scratch buffer is not part of the
+        /// frame of its own, so the body reader is not part of the
         /// request loop's frame, under every handler, for the life of the
         /// connection (an upgraded one's included).
         noinline fn discardBody(parser: *RequestParser, connection: *Connection, max: usize) error{Canceled}!bool {
-            var scratch: [4096]u8 = undefined;
             // No decoding: this is throwing the body away to get back to the
             // connection, and `max` bounds what the peer sent rather than
-            // what it would decode to.
-            var body_reader = RequestBodyReader.init(parser, connection.transport(), &scratch);
+            // what it would decode to. No buffer: it is dropped where it lies.
+            var body_reader = RequestBodyReader.init(parser, connection.transport(), &.{});
             if (body_reader.interface.discardShort(max + 1)) |consumed| {
                 return consumed <= max;
             } else |_| {
@@ -3930,7 +3929,7 @@ pub fn Server(comptime Ctx: type) type {
                         // to drain, and a read would wait for it. A
                         // peer that sent the body anyway is not waiting, and
                         // its body is drained like any other.
-                        if (request._expects_continue and connection.reader.bufferedLen() == 0) break :blk false;
+                        if (request._expects_continue and connection.reader.bufferedLen() == 0 and parser.state.body.len == 0) break :blk false;
                         // Refused for the buffer budget (`Request.shedBody`):
                         // the 503 goes out first, and the connection closes
                         // rather than wait for a body there was no room for.
