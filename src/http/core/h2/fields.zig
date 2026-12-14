@@ -78,13 +78,8 @@ pub const Request = struct {
             if (tok == null or is_trailer or r.seen.pseudo_disallowed) return .malformed;
         } else {
             r.seen.pseudo_disallowed = true;
-            // nghttp2_check_nonempty_header_name: the first byte that is
-            // not a lowercase token byte decides.
-            for (name) |ch| switch (name_chars[ch]) {
-                1 => {},
-                2 => return .malformed, // field names are lowercase, no exceptions
-                else => return .ignore,
-            };
+            const v = regularName(name);
+            if (v != .ok) return v;
         }
         return r.onRequestField(tok, name, value, is_trailer, opts);
     }
@@ -200,11 +195,8 @@ pub const Response = struct {
             if (tok == null or is_trailer or r.pseudo_disallowed) return .malformed;
         } else {
             r.pseudo_disallowed = true;
-            for (name) |ch| switch (name_chars[ch]) {
-                1 => {},
-                2 => return .malformed,
-                else => return .ignore,
-            };
+            const v = regularName(name);
+            if (v != .ok) return v;
         }
         const t = tok orelse return if (validValueRfc9113(value)) .ok else .ignore;
         switch (t) {
@@ -244,6 +236,19 @@ pub const Response = struct {
         return r.status != null;
     }
 };
+
+/// nghttp2_check_nonempty_header_name (1.71): an uppercase letter anywhere is
+/// malformed (RFC 9113 §8.2.1, no exceptions), else any other byte that is no
+/// token byte drops the field.
+fn regularName(name: []const u8) Verdict {
+    var v: Verdict = .ok;
+    for (name) |ch| switch (name_chars[ch]) {
+        1 => {},
+        2 => return .malformed,
+        else => v = .ignore,
+    };
+    return v;
+}
 
 /// parse_status_code: three digits, the first not 0.
 fn parseStatus(s: []const u8) ?u16 {

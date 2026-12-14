@@ -272,9 +272,12 @@ test "h2 fields: an uppercase name is malformed, other bad bytes are dropped" {
     try expectEqual(Verdict.malformed, verdict(&r, "User-Agent", "x"));
     try expectEqual(Verdict.ignore, verdict(&r, "user agent", "x"));
     try expectEqual(Verdict.ignore, verdict(&r, "a\x00", "x"));
-    // The first bad byte decides.
-    try expectEqual(Verdict.ignore, verdict(&r, "a:B", "x"));
-    try expectEqual(Verdict.malformed, verdict(&r, "aB:", "x"));
+    // Uppercase wins over the other bad bytes, before or after them.
+    for ([_][]const u8{ "a:B", "aB:", "a b C" }) |name| {
+        var resp: fields.Response = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, name, "x"));
+        try expectEqual(Verdict.malformed, resp.field(name, "x"));
+    }
     // Pseudo-headers: unknown, uppercase, a response's, or after a field.
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, ":foo", "x"));
