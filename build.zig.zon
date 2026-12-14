@@ -80,11 +80,11 @@
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
             .lazy = true,
         },
-        // -Dtls=boringssl: google/boringssl at 22a0079b, the commit ngtcp2 1.25.0
+        // -Dtls=boringssl: google/boringssl at ed9209cf, the commit ngtcp2 1.26.0
         // is tested against, built by build/boringssl.zig.
         .boringssl = .{
-            .url = "https://github.com/google/boringssl/archive/22a0079b189c391b95689813a41982ce11876f0a.tar.gz",
-            .hash = "N-V-__8AAPOrbw7gV-8XeYfUaBxCqpoXGrn_bb_vyzdnkayq",
+            .url = "https://github.com/google/boringssl/archive/ed9209cff8b5a2fbc6c10050f29b3355048bda85.tar.gz",
+            .hash = "N-V-__8AANQagA6cvU7K-5hVun48KcW6k7Z3FwHOI9k1WfWU",
             .lazy = true,
         },
         // -Dhttp3: ngtcp2 1.25.0 from Anole's fork xuckless/ngtcp2, branch

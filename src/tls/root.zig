@@ -10,7 +10,7 @@
 //! Underneath, src/tls/dusty_tls.zig is the TLS module every HTTPS/WSS
 //! listener and client connection runs on.
 //!
-//! BoringSSL (Apache-2.0) is pinned at 22a0079b and built by
+//! BoringSSL (Apache-2.0) is pinned at ed9209cf and built by
 //! build/boringssl.zig, with bindings from the official translate-c package
 //! over src/tls/bssl.h.
 const std = @import("std");

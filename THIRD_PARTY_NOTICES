@@ -47,7 +47,7 @@ sfparse (Structured Field Values parser, shipped inside nghttp3)
 BoringSSL (TLS and cryptography)
   Licence:  Apache License 2.0 (see LICENSE in the BoringSSL tree)
   Source:   https://boringssl.googlesource.com/boringssl
-            (GitHub mirror archive of commit 22a0079b189c391b95689813a41982ce11876f0a)
+            (GitHub mirror archive of commit ed9209cff8b5a2fbc6c10050f29b3355048bda85)
   Includes: third_party/fiat (fiat-crypto, Apache-2.0,
             Copyright 2015-2020 the fiat-crypto authors), compiled in
   Linked:   -Dtls=boringssl
@@ -608,7 +608,7 @@ E. Apache License 2.0 (BoringSSL, fiat-crypto, grpc-proto, googleapis, zig-jwt, 
 -------------------------------------------------------------------------------------------------------------------------
 
 Copied verbatim from the LICENSE file of the pinned BoringSSL tree (commit
-22a0079b). That file also covers Go-licensed TLS test-suite code, which is
+ed9209cf). That file also covers Go-licensed TLS test-suite code, which is
 not compiled into BoringSSL and so is not reproduced here.
 
                                  Apache License
