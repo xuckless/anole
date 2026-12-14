@@ -27,7 +27,7 @@ VERSIONED = {
     "zlib-ng": ("zlib-ng/zlib-ng", "2.3.3", r"zlib-ng/archive/refs/tags/2\.3\.3\.tar"),
     "zstd": ("facebook/zstd", "1.6.0", r"zstd/archive/refs/tags/v1\.6\.0\.tar"),
     "brotli": ("google/brotli", "1.2.1", r"brotli/archive/refs/tags/v1\.2\.1\.tar"),
-    "libdeflate": ("ebiggers/libdeflate", "1.26", r"libdeflate/archive/refs/tags/v1\.26\.tar"),
+    "libdeflate": ("ebiggers/libdeflate", "1.27", r"libdeflate/archive/refs/tags/v1\.27\.tar"),
     "lz4": ("lz4/lz4", "1.11.1", r"lz4/archive/refs/tags/v1\.11\.1\.tar"),
     "yyjson": ("ibireme/yyjson", "0.13.0", r"yyjson/archive/refs/tags/0\.13\.0\.tar"),
     "hiredis": ("redis/hiredis", "1.5.0", r"hiredis/archive/refs/tags/v1\.5\.0\.tar"),

@@ -16,7 +16,7 @@ that happens promptly.
 | ngtcp2 1.25.0 | build.zig.zon | commit of the xuckless/ngtcp2 fork, branch `anole` (git URL) |
 | nghttp3 1.18.0 | build.zig.zon | commit of the xuckless/nghttp3 fork, branch `anole` (tarball) |
 | zlib-ng, zstd, Brotli, yyjson, hiredis, lz4 1.11.1 | build.zig.zon | upstream release tag tarballs (lz4: `-Dkafka`, built by `build/lz4.zig`) |
-| libdeflate 1.26 | build.zig.zon | upstream release tag tarball (`-Dlibdeflate`, built by `build/libdeflate.zig`; the source list follows nilo's build.zig, MIT) |
+| libdeflate 1.27 | build.zig.zon | upstream release tag tarball (`-Dlibdeflate`, built by `build/libdeflate.zig`; the source list follows nilo's build.zig, MIT) |
 | zig-protobuf | build.zig.zon | commit of the xuckless/zig-protobuf fork, branch `anole`; it pins protoc per platform |
 | websocket-zig, zig-jwt, zig-sqlite | build.zig.zon | commits of the xuckless forks, branch `anole` |
 | pg.zig | build.zig.zon | commit of the xuckless/pg.zig fork, branch `anole` (git URL) |

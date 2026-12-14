@@ -108,9 +108,9 @@ Brotli 1.2.1 (Brotli compression)
   Source:   https://github.com/google/brotli (tag archive v1.2.1)
   Linked:   -Dbrotli=true (the encoder; the decoder only in Anole's tests)
 
-libdeflate 1.26 (gzip compression of buffered responses)
+libdeflate 1.27 (gzip compression of buffered responses)
   Licence:  MIT. Copyright 2016 Eric Biggers, Copyright 2024 Google LLC
-  Source:   https://github.com/ebiggers/libdeflate (tag archive v1.26)
+  Source:   https://github.com/ebiggers/libdeflate (tag archive v1.27)
   Linked:   -Dlibdeflate=true (the compressor, gzip wrapper and CRC-32 only)
 
 zig-jwt (JWT building and signing)

@@ -44,7 +44,7 @@ sha256_of() {
     https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz) echo 98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f ;;
     https://github.com/google/brotli/releases/download/v1.2.1/testdata.txz) echo 00a4375c03b7cf6bdb71ecb9ad6bec847f23affd52f27e75270efaf720219589 ;;
     https://github.com/lz4/lz4/archive/refs/tags/v1.11.1.tar.gz) echo 683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7 ;;
-    https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.26.tar.gz) echo bba03fffc5538576213675ce6968fcff6ce2e67d82e4d5febea2d05f9f13cf85 ;;
+    https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.27.tar.gz) echo ba2050017be82bac2b18b0bb0e27f1991fc2365cbe5ad5582e05371c617ab1cb ;;
     *) echo "" ;;
   esac
 }
