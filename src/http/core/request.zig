@@ -187,6 +187,9 @@ pub const Request = struct {
     /// The server refused this request for its own load (a body over the
     /// budget): its 503 is logged at debug, not as a handler error.
     _shed: bool = false,
+    /// What the last failed body read failed with, for a handler that
+    /// streams the body and returns the reader's bare `ReadFailed`.
+    _body_error: ?anyerror = null,
     /// The body's one lifecycle (`BodyState`); `_reset` returns every state to `unread`.
     _body_state: BodyState = .unread,
     // Set up on the first body read that calls for decoding, and kept so a

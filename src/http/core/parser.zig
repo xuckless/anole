@@ -765,6 +765,7 @@ pub fn BodyReader(comptime Parser: type) type {
         /// vtable requires. Mirrors `fail` on the buffered body writer.
         fn fail(self: *Self, cause: Error) std.Io.Reader.StreamError {
             self.err = if (Parser == RequestParser) requestCause(cause) else cause;
+            if (self.request) |req| req._body_error = self.err;
             return error.ReadFailed;
         }
 

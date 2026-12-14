@@ -120,17 +120,17 @@ pub fn Chain(comptime Ctx: type) type {
 
         /// Runs the chain from the start. Called by the router.
         pub fn run(self: *Self) !void {
-            self.call() catch |err| switch (err) {
+            self.call() catch |returned| switch (bodyFault(self.req, returned) orelse returned) {
                 // Connection-level failures can't produce a response; propagate
                 // so the connection loop aborts.
-                error.ReadFailed, error.WriteFailed, error.Canceled => return err,
+                error.ReadFailed, error.WriteFailed, error.Canceled => |err| return err,
                 // `Response.abort`: the server ends the response itself.
-                error.ResponseAborted => return err,
+                error.ResponseAborted => |err| return err,
                 // Handler/middleware errors: prepare an error response (500, or
                 // the app's uncaughtError) and return normally so the server
                 // writes it, instead of tearing down the connection with no
                 // reply.
-                else => {
+                else => |err| {
                     // Unless the peer is what went away. `Response` resolves
                     // its writes now, so a disconnect arrives here as
                     // `ConnectionResetByPeer` rather than `WriteFailed` --
@@ -173,6 +173,14 @@ pub fn Chain(comptime Ctx: type) type {
             };
         }
 
+        /// What the client got wrong in the body, for a handler that streams
+        /// it and returns the reader's bare `ReadFailed`.
+        fn bodyFault(req: *const Request, returned: anyerror) ?anyerror {
+            if (returned != error.ReadFailed) return null;
+            const cause = req._body_error orelse return null;
+            return if (errorStatus(cause) != null) cause else null;
+        }
+
         /// Runs the next middleware, or the handler after the last one;
         /// a middleware that does not call it ends the request with what
         /// it put in the response.
@@ -196,10 +204,10 @@ pub fn Chain(comptime Ctx: type) type {
             else
                 action(self.ctx, self.req, self.res);
             // A handler that finds nothing to answer with answers as if no
-            // route had matched.
-            result catch |err| switch (err) {
-                error.NotFound => return self.handleNotFound(),
-                else => return err,
+            // route had matched, unless its answer has already started.
+            result catch |err| {
+                if (err != error.NotFound or self.res.headersSent()) return err;
+                return self.handleNotFound();
             };
         }
 
@@ -255,43 +263,49 @@ pub const ErrorAnswer = struct { status: http.Status, body: []const u8 };
 ///   phrase (`ContentTooLarge`, `UnprocessableContent`), means that status:
 ///   a handler or middleware returns `error.Unauthorized` for a 401. Only
 ///   the standard 4xx and 5xx codes count.
-/// - The request faults this server's own helpers return: `BodyTooBig`
-///   (413), `UnsupportedContentEncoding` (415), `InvalidJsonBody`,
-///   `MissingBody`, `InvalidZstd`, `IncompleteBody` and `MalformedBody`
-///   (a request body whose framing or coding is broken) (400), and
-///   `BadPathName` (404): the path `Response.sendFile` refuses because it
-///   would leave its directory, as a static route answers it.
+/// - The faults this server's own helpers report (`fault_statuses`): a
+///   request body, form or path the client got wrong, and an open circuit
+///   breaker.
 ///
 /// Any other error is the server's: a `SyntaxError` from parsing something
 /// other than the request body is a 500, not a 400.
 pub fn errorStatus(err: anyerror) ?http.Status {
-    return switch (err) {
-        error.BodyTooBig => .payload_too_large,
-        // An open circuit breaker (`anole.resilience`): the same 503 a handler answers.
-        error.CircuitOpen => .service_unavailable,
-        error.UnsupportedContentEncoding => .unsupported_media_type,
-        error.InvalidZstd, error.IncompleteBody, error.MalformedBody, error.InvalidJsonBody, error.MissingBody => .bad_request,
-        // `req.bind` and friends found problems in the input (`req.violations()`).
-        error.ValidationFailed => .unprocessable_entity,
-        error.BadPathName => .not_found,
-        else => status_errors.get(@errorName(err)),
-    };
+    return status_errors.get(@errorName(err));
 }
 
 /// `errorStatus` for the error named `name`, at compile time (the OpenAPI
 /// document lists the statuses a handler's error set can answer with).
 pub fn comptimeErrorStatus(comptime name: []const u8) ?u16 {
-    const eql = std.mem.eql;
-    if (eql(u8, name, "BodyTooBig")) return 413;
-    if (eql(u8, name, "CircuitOpen")) return 503;
-    if (eql(u8, name, "UnsupportedContentEncoding")) return 415;
-    if (eql(u8, name, "InvalidZstd") or eql(u8, name, "IncompleteBody") or eql(u8, name, "MalformedBody") or
-        eql(u8, name, "InvalidJsonBody") or eql(u8, name, "MissingBody")) return 400;
-    if (eql(u8, name, "ValidationFailed")) return 422;
-    if (eql(u8, name, "BadPathName")) return 404;
     const status = status_errors.get(name) orelse return null;
     return @backingInt(status);
 }
+
+/// Errors not named after their status. A new one is a row here.
+const fault_statuses = [_]struct { []const u8, http.Status }{
+    .{ "BodyTooBig", .payload_too_large },
+    .{ "UnsupportedContentEncoding", .unsupported_media_type },
+    // The framing or the coding is broken, or the body stops early.
+    .{ "MalformedBody", .bad_request },
+    .{ "IncompleteBody", .bad_request },
+    .{ "InvalidZstd", .bad_request },
+    .{ "InvalidJsonBody", .bad_request },
+    .{ "MissingBody", .bad_request },
+    // `req.bind` and friends found problems in the input (`req.violations()`).
+    .{ "ValidationFailed", .unprocessable_entity },
+    // `formData` and `multiFormData`: not a form, or one that does not parse.
+    .{ "NotForm", .unsupported_media_type },
+    .{ "NotMultipartForm", .unsupported_media_type },
+    .{ "InvalidEscapeSequence", .bad_request },
+    .{ "InvalidMultiPartFormDataHeader", .bad_request },
+    .{ "InvalidMultiPartEncoding", .bad_request },
+    .{ "TooManyFormFields", .bad_request },
+    .{ "TooManyMultiFormFields", .bad_request },
+    // The path `Response.sendFile` refuses because it would leave its
+    // directory, as a static route answers it.
+    .{ "BadPathName", .not_found },
+    // An open circuit breaker (`anole.resilience`): the same 503 a handler answers.
+    .{ "CircuitOpen", .service_unavailable },
+};
 
 /// `errorStatus` with the body the default answer sends in text form
 /// ("404 Not Found\n"). Null for an error that is a 500.
@@ -350,8 +364,12 @@ fn pascalCase(comptime text: []const u8) []const u8 {
 
 const status_errors = blk: {
     @setEvalBranchQuota(100_000);
-    var kvs: [standard_error_codes.len * 2]struct { []const u8, http.Status } = undefined;
+    var kvs: [fault_statuses.len + standard_error_codes.len * 2]struct { []const u8, http.Status } = undefined;
     var n = 0;
+    for (fault_statuses) |row| {
+        kvs[n] = row;
+        n += 1;
+    }
     for (standard_error_codes) |code| {
         const status: http.Status = @fromBackingInt(@intCast(code));
         kvs[n] = .{ pascalCase(@tagName(status)), status };
@@ -392,6 +410,8 @@ test "errorStatus: status-named errors, body faults, and nothing else" {
     try std.testing.expectEqual(http.Status.unsupported_media_type, errorStatus(error.UnsupportedContentEncoding).?);
     try std.testing.expectEqual(http.Status.bad_request, errorStatus(error.InvalidJsonBody).?);
     try std.testing.expectEqual(http.Status.bad_request, errorStatus(error.MissingBody).?);
+    try std.testing.expectEqual(http.Status.unsupported_media_type, errorStatus(error.NotForm).?);
+    try std.testing.expectEqual(http.Status.bad_request, errorStatus(error.InvalidMultiPartEncoding).?);
     try std.testing.expectEqual(http.Status.not_found, errorStatus(error.BadPathName).?);
     try std.testing.expectEqual(http.Status.unauthorized, errorStatus(error.Unauthorized).?);
     try std.testing.expectEqual(http.Status.forbidden, errorStatus(error.Forbidden).?);
@@ -638,10 +658,6 @@ test "Middleware: no action returns 404" {
     try std.testing.expectEqualStrings("404 Not Found\n", res.body);
 }
 
-fn errorHandler(_: *Request, _: *Response) !void {
-    return error.TestError;
-}
-
 fn goneHandler(_: *Request, _: *Response) !void {
     return error.ConnectionResetByPeer;
 }
@@ -689,7 +705,7 @@ test "Executor: a peer-shaped error of the handler's own is still a 500" {
     try std.testing.expectEqual(.internal_server_error, res.status);
 }
 
-test "Executor: error after headers written propagates instead of rewriting the response" {
+test "Executor: error after headers written propagates instead of rewriting or ending the response" {
     var req = testRequest();
     var connection: Connection = undefined;
     connection.initWriterForTesting(undefined);
@@ -698,20 +714,26 @@ test "Executor: error after headers written propagates instead of rewriting the 
     // or a WebSocket upgrade) before the handler failed.
     res._phase = .head_sent;
 
-    var chain = Chain(void){
-        .req = &req,
-        .res = &res,
-        .ctx = {},
-        .action = errorHandler,
-        .middlewares = &.{},
-    };
+    inline for (.{ error.TestError, error.NotFound }) |err| {
+        var chain = Chain(void){
+            .req = &req,
+            .res = &res,
+            .ctx = {},
+            .action = struct {
+                fn fail(_: *Request, _: *Response) !void {
+                    return err;
+                }
+            }.fail,
+            .middlewares = &.{},
+        };
 
-    try std.testing.expectError(error.TestError, chain.run());
+        try std.testing.expectError(err, chain.run());
 
-    // handleError() must not run: the already-sent headers can't be undone,
-    // so status/body are left untouched rather than rewritten to a 500.
-    try std.testing.expectEqual(.ok, res.status);
-    try std.testing.expectEqualStrings("", res.body);
+        // handleError() must not run: the already-sent headers can't be
+        // undone, so status/body are left untouched rather than rewritten.
+        try std.testing.expectEqual(.ok, res.status);
+        try std.testing.expectEqualStrings("", res.body);
+    }
 }
 
 const CustomCtx = struct {
