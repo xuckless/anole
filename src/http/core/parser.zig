@@ -23,6 +23,7 @@ pub const ParseError = error{
     InvalidHeaderToken,
     InvalidHeaderValue,
     InvalidVersion,
+    UnsupportedVersion,
     InvalidStatus,
     InvalidChunkSize,
     UnexpectedContentLength,
@@ -58,6 +59,10 @@ fn mapError(err: c.llhttp_errno_t) ParseError {
         // Likewise: `onHeaderValueComplete` only fails when `Headers.add`
         // is out of room.
         c.HPE_CB_HEADER_VALUE_COMPLETE => ParseError.TooManyHeaders,
+        // `RequestParser.onVersion` only fails on a major version other
+        // than 1, and its `onHeadersComplete` on a request line with none,
+        // which is HTTP/0.9.
+        c.HPE_CB_VERSION_COMPLETE, c.HPE_CB_HEADERS_COMPLETE => ParseError.UnsupportedVersion,
         c.HPE_INVALID_CHUNK_SIZE => ParseError.InvalidChunkSize,
         c.HPE_UNEXPECTED_CONTENT_LENGTH => ParseError.UnexpectedContentLength,
         c.HPE_CLOSED_CONNECTION => ParseError.ClosedConnection,
@@ -71,6 +76,16 @@ fn mapError(err: c.llhttp_errno_t) ParseError {
 /// exposes trailers, so the callbacks drop them.
 fn inTrailers(parser: *const c.llhttp_t) bool {
     return parser.flags & @as(u16, @intCast(c.F_TRAILING)) != 0;
+}
+
+fn transferEncoded(parser: *const c.llhttp_t) bool {
+    return parser.flags & @as(u16, @intCast(c.F_TRANSFER_ENCODING)) != 0;
+}
+
+/// RFC 9112 6.1: HTTP/1.0 has no Transfer-Encoding, so a message with one is
+/// framed by guesswork, and the connection closes after it.
+fn faultyFraming(parser: *const c.llhttp_t) bool {
+    return transferEncoded(parser) and parser.http_major == 1 and parser.http_minor == 0;
 }
 
 /// RFC 9110 5.5: a field value excludes trailing SP/HTAB (llhttp strips the
@@ -114,6 +129,7 @@ pub const RequestParser = struct {
 
         self.settings = std.mem.zeroes(c.llhttp_settings_t);
         self.settings.on_method_complete = onMethod;
+        self.settings.on_protocol = onProtocol;
         self.settings.on_version_complete = onVersion;
         self.settings.on_url = onUrl;
         self.settings.on_url_complete = onUrlComplete;
@@ -126,6 +142,9 @@ pub const RequestParser = struct {
         self.settings.on_message_complete = onMessageComplete;
 
         c.llhttp_init(&self.parser, c.HTTP_REQUEST, &self.settings);
+        // `onVersion` judges the version: llhttp would refuse HTTP/1.2, which
+        // RFC 9112 2.3 says to serve as 1.1, and accept HTTP/2.0 and HTTP/0.9.
+        c.llhttp_set_lenient_version(&self.parser, 1);
     }
 
     pub fn deinit(self: *RequestParser) void {
@@ -155,7 +174,13 @@ pub const RequestParser = struct {
         return finishParser(&self.parser);
     }
 
+    /// Whether the body comes in any transfer coding.
+    pub fn hasTransferEncoding(self: *const RequestParser) bool {
+        return transferEncoded(&self.parser);
+    }
+
     pub fn shouldKeepAlive(self: *RequestParser) bool {
+        if (faultyFraming(&self.parser)) return false;
         return c.llhttp_should_keep_alive(&self.parser) != 0;
     }
 
@@ -197,8 +222,15 @@ pub const RequestParser = struct {
         return 0;
     }
 
+    /// llhttp also takes RTSP and ICE, whose first piece, however the line
+    /// was split, is in no part of "HTTP".
+    fn onProtocol(_: ?*c.llhttp_t, at: [*c]const u8, length: usize) callconv(.c) c_int {
+        return if (std.mem.indexOf(u8, "HTTP", at[0..length]) != null) 0 else c.HPE_INVALID_VERSION;
+    }
+
     fn onVersion(parser: ?*c.llhttp_t) callconv(.c) c_int {
         const self: *RequestParser = @fieldParentPtr("parser", parser.?);
+        if (c.llhttp_get_http_major(&self.parser) != 1) return -1;
         self.state.has_version = true;
         self.request.version_major = c.llhttp_get_http_major(&self.parser);
         self.request.version_minor = c.llhttp_get_http_minor(&self.parser);
@@ -264,6 +296,7 @@ pub const RequestParser = struct {
 
     fn onHeadersComplete(parser: ?*c.llhttp_t) callconv(.c) c_int {
         const self: *RequestParser = @fieldParentPtr("parser", parser.?);
+        if (!self.state.has_version) return -1;
 
         self.request._applyEntityHeaders();
 

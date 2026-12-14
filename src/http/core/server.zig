@@ -27,6 +27,7 @@ const config_mod = @import("config.zig");
 const ServerConfig = @import("config.zig").ServerConfig;
 const default_listeners = @import("config.zig").default_listeners;
 const body_read_reserve = @import("config.zig").body_read_reserve;
+const target = @import("target.zig");
 const RequestBuffersPool = @import("server/request_buffers.zig").RequestBuffersPool;
 const RequestBuffers = @import("server/request_buffers.zig").RequestBuffers;
 const block_cache = @import("block_cache.zig");
@@ -1029,10 +1030,12 @@ pub const Connection = struct {
 /// the drain turned away before reading it), and `Connection: close`,
 /// because the rest of what the peer sent is still queued on the socket and
 /// there is no framing to skip it by. A new one is one entry here.
-const FixedReply = enum { headers_too_large, bad_request, service_unavailable };
+const FixedReply = enum { headers_too_large, uri_too_long, version_not_supported, bad_request, service_unavailable };
 
 const fixed_replies: std.EnumArray(FixedReply, []const u8) = .init(.{
     .headers_too_large = fixedReply("431 Request Header Fields Too Large"),
+    .uri_too_long = fixedReply("414 URI Too Long"),
+    .version_not_supported = fixedReply("505 HTTP Version Not Supported"),
     .bad_request = fixedReply("400 Bad Request"),
     .service_unavailable = fixedReply("503 Service Unavailable"),
 });
@@ -3539,7 +3542,7 @@ pub fn Server(comptime Ctx: type) type {
         /// Why a request head was refused (`readHead`); `headReply` says
         /// how it is answered. Every error `parseHeaders` can return is an
         /// arm of `readHead`'s switch, so a new one asks for a decision.
-        const HeadRefusal = enum { too_large, too_many_headers, bad_method, malformed };
+        const HeadRefusal = enum { too_large, target_too_long, too_many_headers, bad_method, unsupported_version, malformed };
 
         /// The fixed reply to a refused head, or null to close without one.
         /// An HTTP/2 preface (a client that went ahead with HTTP/2 although
@@ -3552,14 +3555,19 @@ pub fn Server(comptime Ctx: type) type {
         /// frame. A malformed HTTP/1.x head after a method still gets the
         /// 400.
         fn headReply(refusal: HeadRefusal, h2c_first: bool, buffered: []const u8) ?FixedReply {
-            switch (refusal) {
-                .too_large, .too_many_headers => return .headers_too_large,
-                .bad_method => if (h2c_first) return null,
-                .malformed => {},
-            }
+            if (refusal == .bad_method and h2c_first) return null;
             if (std.mem.startsWith(u8, buffered, h2_preface_line)) return null;
-            return .bad_request;
+            return head_replies.get(refusal);
         }
+
+        const head_replies: std.EnumArray(HeadRefusal, FixedReply) = .init(.{
+            .too_large = .headers_too_large,
+            .target_too_long = .uri_too_long,
+            .too_many_headers = .headers_too_large,
+            .bad_method = .bad_request,
+            .unsupported_version = .version_not_supported,
+            .malformed = .bad_request,
+        });
 
         /// What the phases of `handleRequests` share for the whole
         /// connection: its locals, on its frame. Not copied once the loop
@@ -3711,9 +3719,10 @@ pub fn Server(comptime Ctx: type) type {
                         // No head to answer: the connection ended inside
                         // it, or there was no room for it.
                         error.IncompleteRequest, error.ClosedConnection, error.OutOfMemory => |e| return e,
-                        error.HeadersTooLarge => .too_large,
+                        error.HeadersTooLarge => if (lp.parser.state.has_url) .too_large else .target_too_long,
                         error.TooManyHeaders => .too_many_headers,
                         error.InvalidMethod => .bad_method,
+                        error.UnsupportedVersion => .unsupported_version,
                         error.InvalidUrl,
                         error.InvalidHeaderToken,
                         error.InvalidHeaderValue,
@@ -3781,16 +3790,38 @@ pub fn Server(comptime Ctx: type) type {
                     };
                 }
 
-                // One Host, and none only before HTTP/1.1 (RFC 9112 §3.2).
+                // One valid Host, and none only before HTTP/1.1 (RFC 9112 §3.2).
                 if (self.config.request.require_host) {
                     var hosts: usize = 0;
                     var it = request.headers.iterator();
                     while (it.next()) |h| {
-                        if (std.ascii.eqlIgnoreCase(h.key, "Host")) hosts += 1;
+                        if (!std.ascii.eqlIgnoreCase(h.key, "Host")) continue;
+                        hosts += 1;
+                        if (!target.isHost(h.value)) return lp.refuse(response, .bad_request, null);
                     }
                     if (hosts > 1 or (hosts == 0 and !response.http10)) {
                         return lp.refuse(response, .bad_request, null);
                     }
+                }
+
+                switch (target.Target.of(request.method, request.url) orelse return lp.refuse(response, .bad_request, null)) {
+                    .origin, .authority, .asterisk => {},
+                    // Routed by its path, and its authority is the Host
+                    // whatever the header said (RFC 9112 3.2.2).
+                    .absolute => |url| {
+                        _ = request.headers.remove("Host");
+                        try request.headers.addUpTo(request.arena, "Host", url.authority, self.config.request.max_header_count +| 1);
+                        request.url = if (std.mem.startsWith(u8, url.path, "/")) url.path else try std.mem.concat(request.arena, u8, &.{ "/", url.path });
+                    },
+                }
+
+                // A chunked body is the only transfer coding undone here: one
+                // under another coding would reach the handler still coded,
+                // with nothing to say so (RFC 9112 6.1).
+                if (lp.parser.hasTransferEncoding() and
+                    !std.ascii.eqlIgnoreCase(request.headers.get("Transfer-Encoding").?, "chunked"))
+                {
+                    return lp.refuse(response, .not_implemented, null);
                 }
 
                 // Handle Expect header (100-continue)
@@ -4004,9 +4035,9 @@ pub fn Server(comptime Ctx: type) type {
                 const self = lp.conn.server;
                 const connection = &lp.conn.connection;
                 switch (refusal) {
-                    .too_large => log.debug("Request head did not fit in {d} bytes", .{self.config.request.buffer_size}),
+                    .too_large, .target_too_long => log.debug("Request head did not fit in {d} bytes", .{self.config.request.buffer_size}),
                     .too_many_headers => log.debug("Request had more than {d} headers", .{self.config.request.max_header_count}),
-                    .bad_method, .malformed => log.info("Malformed request: {}", .{err}),
+                    .bad_method, .unsupported_version, .malformed => log.info("Malformed request: {}", .{err}),
                 }
                 if (headReply(refusal, lp.h2c and first, connection.reader.buffered())) |reply| {
                     sendFixed(connection.writer, reply) catch
@@ -4437,6 +4468,8 @@ test "Server: a refused request or head is answered with these exact bytes, once
     const ok = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Length: 2\r\n\r\nok";
     const r400 = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
     const r431 = "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    const r414 = "HTTP/1.1 414 URI Too Long\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    const r505 = "HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
     // What `Response.write` renders for a request refused after its head.
     const res400 = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
     const res413 = "HTTP/1.1 413 Content Too Large\r\nContent-Type: text/plain; charset=UTF-8\r\nConnection: close\r\nContent-Length: 22\r\n\r\n413 Content Too Large\n";
@@ -4460,8 +4493,8 @@ test "Server: a refused request or head is answered with these exact bytes, once
     const rows = [_]Row{
         // Heads llhttp refuses (`refuseHead`).
         .{ .name = "P1 invalid header token", .input = "GET / HTTP/1.1\r\nBad Header\r\n\r\n", .want = r400 },
-        .{ .name = "P2 invalid version", .input = "GET / HTTP/9.9\r\nHost: x\r\n\r\n", .want = r400 },
-        .{ .name = "P2 invalid version, h2c listener", .input = "GET / HTTP/9.9\r\nHost: x\r\n\r\n", .want = r400, .h2c = true },
+        .{ .name = "P2 a major version other than 1", .input = "GET / HTTP/9.9\r\nHost: x\r\n\r\n", .want = r505 },
+        .{ .name = "P2 a major version other than 1, h2c listener", .input = "GET / HTTP/9.9\r\nHost: x\r\n\r\n", .want = r505, .h2c = true },
         .{ .name = "P3 invalid method", .input = "FOO / HTTP/1.1\r\n\r\n", .want = r400 },
         .{ .name = "P4 invalid method first on an h2c listener: no reply", .input = "FOO / HTTP/1.1\r\n\r\n", .want = "", .h2c = true },
         .{ .name = "P5 invalid method second on an h2c listener", .input = get ++ "FOO / HTTP/1.1\r\n\r\n", .want = ok ++ r400, .h2c = true },
@@ -4470,6 +4503,7 @@ test "Server: a refused request or head is answered with these exact bytes, once
         .{ .name = "P7 a broken preface, h2c listener: no reply", .input = "INVALID CONNECTION PREFACE\r\n\r\n", .want = "", .h2c = true },
         .{ .name = "P8 too many headers", .input = "GET / HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\n\r\n", .want = r431, .request = .{ .max_header_count = 2 } },
         .{ .name = "P9 a head over the buffer", .input = "GET / HTTP/1.1\r\nHost: x\r\nA: " ++ &@as([600]u8, @splat('a')) ++ "\r\n\r\n", .want = r431, .request = .{ .buffer_size = 512 } },
+        .{ .name = "P9 a target over the buffer", .input = "GET /" ++ &@as([2000]u8, @splat('a')) ++ " HTTP/1.1\r\nHost: x\r\n\r\n", .want = r414, .request = .{ .buffer_size = 512 } },
         .{ .name = "P10 invalid URL", .input = "GET /\x01 HTTP/1.1\r\nHost: x\r\n\r\n", .want = r400 },
         .{ .name = "P10 invalid header value", .input = "GET / HTTP/1.1\r\nHost: x\r\nX: a\x01b\r\n\r\n", .want = r400 },
         .{ .name = "P10 Content-Length and Transfer-Encoding", .input = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", .want = r400 },
