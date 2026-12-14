@@ -442,6 +442,7 @@ pub const ResponseParser = struct {
     }
 
     pub fn shouldKeepAlive(self: *ResponseParser) bool {
+        if (faultyFraming(&self.parser)) return false;
         return c.llhttp_should_keep_alive(&self.parser) != 0;
     }
 
@@ -474,6 +475,27 @@ pub const ResponseParser = struct {
             std.debug.assert(target.ptr + target.len == at);
             target.* = target.ptr[0 .. target.len + length];
         }
+    }
+
+    /// Once the head is in: whether the body is under any transfer coding
+    /// but a lone chunked, and so would be handed over still coded, with
+    /// nothing to say so. llhttp takes a second chunked in a response, and
+    /// reads a coding it does not know up to the close. A response with no
+    /// body may name the codings of the one it does not have (RFC 9112 6.1).
+    pub fn isBodyUndecodable(self: *const ResponseParser) bool {
+        if (!transferEncoded(&self.parser) or self.parser.flags & @as(u16, @intCast(c.F_SKIPBODY)) != 0) return false;
+        switch (self.response.status) {
+            .no_content, .not_modified => return false,
+            else => {},
+        }
+        var codings: usize = 0;
+        var it = self.response.headers.iterator();
+        while (it.next()) |h| {
+            if (!std.ascii.eqlIgnoreCase(h.key, "Transfer-Encoding")) continue;
+            codings += 1;
+            if (!std.ascii.eqlIgnoreCase(h.value, "chunked")) return true;
+        }
+        return codings > 1;
     }
 
     fn onStatusComplete(parser: ?*c.llhttp_t) callconv(.c) c_int {
