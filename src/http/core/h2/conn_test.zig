@@ -1228,6 +1228,22 @@ test "h2 conn: our INITIAL_WINDOW_SIZE applies at the ACK" {
     try expectFrames(try t.drain(), &.{goawayWith(.flow_control_error)});
 }
 
+test "h2 conn: an empty END_STREAM fits a window our SETTINGS made negative" {
+    const t = try T.create(testing.allocator, .{ .http2 = .{ .stream_window = 1000 } });
+    defer t.destroy();
+    t.rec.consume = false;
+    try t.feed(conn.client_magic);
+    try t.feed(try t.settings(&.{}));
+    try t.feed(try t.headers(1, &post, false));
+    try t.feed(try t.data(1, &(@as([2000]u8, @splat(1))), false));
+    try t.feed(try t.settingsAck());
+    try expectEqual(-1000, t.stream(1).recv_window);
+    _ = try t.drain();
+    try t.feed(try t.data(1, "", true));
+    try expectFrames(try t.drain(), &.{});
+    try expectEqual(streams_state.half_closed_remote, t.stream(1).state);
+}
+
 test "h2 conn: consumed batches WINDOW_UPDATE" {
     const t = try ready(.{ .http2 = .{ .stream_window = 1000, .connection_window = 65535 } });
     defer t.destroy();

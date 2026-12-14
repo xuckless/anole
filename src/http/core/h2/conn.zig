@@ -734,6 +734,8 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
         /// arriving can't make room for it: the answer doesn't depend on how
         /// the reads cut the frame (INTENTIONAL.md, session 5).
         fn recvWindows(c: *Self, d: *DataIn, n: u32) RecvError!void {
+            // Fits a stream window our SETTINGS made negative, too.
+            if (n == 0) return;
             if (n > c.recv_window) return c.terminate(.flow_control_error, "");
             c.recv_window -= @intCast(n);
             if (!d.deliver) return;
