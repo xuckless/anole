@@ -96,11 +96,11 @@ zstd 1.6.0 (Zstandard)
   Source:   https://github.com/facebook/zstd (tag archive v1.6.0)
   Linked:   -Dcompression=true
 
-lz4 1.10.0 (LZ4 compression)
+lz4 1.11.1 (LZ4 compression)
   Licence:  BSD-2-Clause, text in part G (the library under lib/; lz4 is
             GPL-2.0 for its programs, which Anole does not build).
             Copyright (c) 2011-2020, Yann Collet
-  Source:   https://github.com/lz4/lz4 (tag archive v1.10.0)
+  Source:   https://github.com/lz4/lz4 (tag archive v1.11.1)
   Linked:   -Dkafka=true (the Kafka client reads and writes lz4 batches)
 
 Brotli 1.2.1 (Brotli compression)
@@ -886,7 +886,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 G. BSD-2-Clause licence text (lz4)
 ----------------------------------
 
-Copied verbatim from the lib/LICENSE file of lz4 1.10.0.
+Copied verbatim from the lib/LICENSE file of lz4 1.11.1.
 
 LZ4 Library
 Copyright (c) 2011-2020, Yann Collet
