@@ -765,6 +765,12 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
                 // A response head (informational or final) until the final
                 // one is in (nghttp2's NGHTTP2_HCAT_RESPONSE).
                 if (role == .client and !s.flags.headers_received) return .request;
+                // Only DATA and the stream-management frames may follow a
+                // CONNECT's head (nghttp2 1.71).
+                if (s.flags.connect) {
+                    try c.provokedReset(s, .protocol_error);
+                    return .ignore;
+                }
                 s.flags.in_trailers = true;
                 return .trailers;
             }
@@ -914,6 +920,7 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
             if (!trailers) {
                 s.content_left = if (c.req.content_length) |n| @intCast(n) else -1;
                 s.flags.headers_received = true;
+                s.flags.connect = c.req.seen.connect;
             }
             if (end_stream) {
                 s.onRemoteEnd() catch return c.provokedReset(s, .protocol_error);
@@ -926,7 +933,8 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
         /// The client role's end of a response block:
         /// nghttp2_http_on_response_headers (an informational head leaves
         /// the stream expecting the final one; a final one with no body,
-        /// to HEAD or as 204 or 304, must carry none), on_trailer_headers
+        /// to HEAD or as 204 or 304, must carry none; a 2xx to CONNECT, 204
+        /// included, opens the tunnel, whose length is open), on_trailer_headers
         /// and on_remote_end_stream.
         fn endResponseBlock(c: *Self, s: *Stream, trailers: bool, end_stream: bool) RecvError!void {
             if (trailers) {
@@ -938,8 +946,9 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
                 } else {
                     s.flags.expect_final = false;
                     s.flags.headers_received = true;
+                    s.flags.connect = s.flags.connect and status < 300;
                     const body = !s.flags.head_request and status != 204 and status != 304;
-                    s.content_left = if (!body) 0 else if (c.req.content_length) |n| @intCast(n) else -1;
+                    s.content_left = if (s.flags.connect) -1 else if (!body) 0 else if (c.req.content_length) |n| @intCast(n) else -1;
                 }
             }
             if (end_stream) {
@@ -1443,7 +1452,7 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
 
         /// The client role: a new stream for a request whose head is
         /// `hdrs` (pseudo-headers first; HEAD is noted, its response has
-        /// no body), on the next odd ID, its HEADERS queued now; `user` is
+        /// no body, and CONNECT, its stream is a tunnel), on the next odd ID, its HEADERS queued now; `user` is
         /// the stream's before any callback can see it. With `end_stream`
         /// the request has no body; else `submitData` and
         /// `submitTrailers` send it, as a server's response.
@@ -1478,6 +1487,7 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
             s.flags.head_sent = true;
             for (hdrs) |f| if (std.mem.eql(u8, f.name, ":method")) {
                 s.flags.head_request = std.mem.eql(u8, f.value, "HEAD");
+                s.flags.connect = std.mem.eql(u8, f.value, "CONNECT");
                 break;
             };
             if (end_stream) {

@@ -2067,6 +2067,25 @@ test "h2 conn: on_headers_received" {
     try expectFrames(try t.drain(), &.{goawayWith(.stream_closed)});
 }
 
+test "h2 conn: HEADERS on a CONNECT stream reset it" {
+    // RFC 9113 §8.5: only DATA and stream management frames after the head.
+    const plain = [_]Field{ .{ .name = ":method", .value = "CONNECT" }, .{ .name = ":authority", .value = "a:443" } };
+    const extended = [_]Field{ .{ .name = ":method", .value = "CONNECT" }, .{ .name = ":protocol", .value = "websocket" }, .{ .name = ":scheme", .value = "https" }, .{ .name = ":path", .value = "/" }, .{ .name = ":authority", .value = "a" } };
+    for ([_][]const Field{ &plain, &extended }) |head| for ([_]bool{ false, true }) |answered| {
+        const t = try ready(.{ .http2 = .{ .enable_connect_protocol = true } });
+        defer t.destroy();
+        try t.feed(try t.headers(1, head, false));
+        if (answered) try t.c.submitHead(t.stream(1), 200, &.{}, false);
+        try t.feed(try t.data(1, "tunnel", false));
+        _ = try t.drain();
+        try t.feed(try t.headers(1, &.{.{ .name = "x-t", .value = "1" }}, true));
+        try expectFrames(try t.drain(), &.{rstWith(1, .protocol_error)});
+        // The block was decoded for the table: the connection goes on.
+        try t.feed(try t.headers(3, &get, true));
+        try expectEqual(streams_state.half_closed_remote, t.stream(3).state);
+    };
+}
+
 test "h2 conn: on_rst_stream_received" {
     const t = try ready(.{});
     defer t.destroy();

@@ -13,6 +13,7 @@ breaking changes are listed anyway.
 - **A WebSocket send from a thread off zio's executors on a socket in a flush batch no longer starts a second flusher** (#270): the batch is now always held through its backstop once it has joined one, so its flusher task has one owner; before, the frames could also sit unflushed until the next send or read.
 - **A gRPC `Channel` that redials closes the connections it replaced** once the calls on them have ended (#268); it used to keep every one (sockets, buffers, QUIC state) until `close`, so a long-lived channel through GOAWAYs or network flaps grew without bound.
 - **The HTTP/2 stream table uses nghttp2 1.71's hash**, with plain linear probing: 12 bytes a slot instead of 13.
+- **HTTP/2: HEADERS after the head of a CONNECT stream reset it** (PROTOCOL_ERROR; RFC 9113 §8.5), as nghttp2 1.71 does; they were taken as trailers. In the client, a 2xx answer to CONNECT, 204 included, opens a tunnel without a length, and any other answer keeps its `content-length` check.
 
 ## 0.7.0 (2026-11-27)
 
