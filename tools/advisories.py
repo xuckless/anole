@@ -34,7 +34,7 @@ VERSIONED = {
 }
 BORINGSSL = re.compile(r"google/boringssl/archive/([0-9a-f]{40})\.tar")
 # SQLite: (version, pattern that must match the amalgamation's pin).
-SQLITE = ("3.54.1", r"sqlite\.org/2026/sqlite-amalgamation-3540100\.zip")
+SQLITE = ("3.55.0", r"sqlite\.org/2026/sqlite-amalgamation-3550000\.zip")
 # CVEs NVD matches to every SQLite version because SQLite is only the
 # platform in their configurations, not the vulnerable product.
 NVD_IGNORE = {

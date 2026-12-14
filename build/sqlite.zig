@@ -1,4 +1,4 @@
-//! SQLite 3.54.1 (the amalgamation, public domain), compiled by Anole with
+//! SQLite 3.55.0 (the amalgamation, public domain), compiled by Anole with
 //! the options below in one SQLITE_CUSTOM_INCLUDE header, and the `sqlite`
 //! module of xuckless/zig-sqlite (branch `anole`, MIT) on top of it: the
 //! fork translates the same sqlite3.h with the same header (its
@@ -121,7 +121,7 @@ const test_source =
     \\    });
     \\    defer db.deinit();
     \\
-    \\    try std.testing.expectEqual(@as(c_int, 3054001), c.sqlite3_libversion_number());
+    \\    try std.testing.expectEqual(@as(c_int, 3055000), c.sqlite3_libversion_number());
     \\    try std.testing.expectEqual(c.SQLITE_VERSION_NUMBER, c.sqlite3_libversion_number());
     \\
     \\    try db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)", .{}, .{});

@@ -209,12 +209,12 @@
             .hash = "N-V-__8AAHq03wFyL3GDg1B5WQRqK98uTOOjLUIriuv5DdbW",
             .lazy = true,
         },
-        // SQLite 3.54.1 (public domain), the amalgamation, built by
-        // build/sqlite.zig. Published 2026-10-16; sqlite.org's SHA3-256 of the
-        // zip: 92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30.
+        // SQLite 3.55.0 (public domain), the amalgamation, built by
+        // build/sqlite.zig. Published 2026-12-07; sqlite.org's SHA3-256 of the
+        // zip: d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214.
         .sqlite_amalgamation = .{
-            .url = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
-            .hash = "N-V-__8AAETTsABEodUZZFAyfdAm9hEyqBXuLw9pRSO0vFh9",
+            .url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+            .hash = "N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD",
             .lazy = true,
         },
         // vrischmann/zig-sqlite from Anole's fork xuckless/zig-sqlite, branch

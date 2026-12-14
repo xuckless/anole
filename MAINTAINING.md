@@ -20,7 +20,7 @@ that happens promptly.
 | zig-protobuf | build.zig.zon | commit of the xuckless/zig-protobuf fork, branch `anole`; it pins protoc per platform |
 | websocket-zig, zig-jwt, zig-sqlite | build.zig.zon | commits of the xuckless forks, branch `anole` |
 | pg.zig | build.zig.zon | commit of the xuckless/pg.zig fork, branch `anole` (git URL) |
-| SQLite 3.54.1 | build.zig.zon | sqlite.org amalgamation zip, compiled by `build/sqlite.zig` |
+| SQLite 3.55.0 | build.zig.zon | sqlite.org amalgamation zip, compiled by `build/sqlite.zig` |
 | translate-c | build.zig.zon | commit on its `zig-0.17.x` branch |
 
 `tools/advisories.py` holds a second copy of the C libraries' versions, so it
