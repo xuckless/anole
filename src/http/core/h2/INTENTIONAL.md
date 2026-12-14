@@ -4,6 +4,10 @@ Where the HTTP/2 core in this directory behaves differently from nghttp2 on
 purpose. The differential tests (`*_diff_test.zig`, PLAN §5.3) accept exactly
 these and nothing else.
 
+The line numbers and the recorded answers are v1.70.0's. The logic fixes of
+1.71.0 and of master up to e167f9a4 (2026-12-13) are in this code too, so
+where it differs from 1.70.0 but agrees with them, no entry is needed here.
+
 ## HPACK (hpack.zig)
 
 1. **A decoded header-list limit.** The decoder adds name + value + 32 per
@@ -141,6 +145,12 @@ v1.70.0's lib/nghttp2_session.c (the fork, 0f8bc1c).
    nghttp2 ignored, and nghttp2 running out of its glitch budget first (rule
    `empty_budget`).
 
+10. **A server charges HEADERS on a stream it reset to the glitch budget.**
+   nghttp2 stopped in 1.71, for both roles, because HEADERS racing our
+   RST_STREAM are no fault of the peer's. A client (conn.zig's client role)
+   doesn't charge them either; a server still does, as only trailers can
+   race there and each block costs a decode without any stream open.
+
 ## The session (conn.zig against an nghttp2 server session)
 
 `conn_diff_test.zig` (PLAN §5.3) feeds the same client bytes to Conn and
@@ -204,7 +214,8 @@ side's answers would depend on when its writer ran.
    longer depends on how the reads cut the frame (the differential's split
    invariance found it; conn_test.zig "a DATA frame past the window is a
    FLOW_CONTROL_ERROR however the reads cut it"). Accepted when Conn ends
-   with FLOW_CONTROL_ERROR, nghttp2 doesn't, and the input was cut.
+   with FLOW_CONTROL_ERROR, nghttp2 doesn't, and the input was cut. nghttp2
+   1.71 charges the frame at its header too.
 6. **A GOAWAY's last_stream_id of the peer's own parity is not an error.**
    nghttp2 answers GOAWAY(PROTOCOL_ERROR, "GOAWAY: invalid last_stream_id")
    when a client's GOAWAY names an odd id (the id must be one the server

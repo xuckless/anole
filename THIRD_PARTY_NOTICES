@@ -285,7 +285,9 @@ still linked, so the tests compare against it without the library)
             lib/nghttp2_map.c also Copyright (c) 2017 ngtcp2 contributors
   Source:   https://github.com/nghttp2/nghttp2, tag v1.70.0, through
             https://github.com/xuckless/nghttp2, commit
-            0f8bc1c4271f4380409071eade31830e6e436bd6 (branch anole)
+            0f8bc1c4271f4380409071eade31830e6e436bd6 (branch anole); the
+            stream table's hash from nghttp2 master
+            e167f9a4 (lib/nghttp2_map.c)
   Linked:   always with -Dhttp2=true (translated code; no C)
 
 src/http/core/arena.zig (the request and stream arenas' allocator)
