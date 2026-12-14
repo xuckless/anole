@@ -5,6 +5,17 @@ breaking changes are listed anyway.
 
 ## Unreleased
 
+### Security
+
+- **zstd 1.6.0** fixes CVE-2026-124851 (low): a crafted frame made streaming decompression return up to 64 KiB of earlier buffer contents. Anole stream-decodes zstd in request bodies, client responses and Kafka batches.
+- **BoringSSL ed9209cf** fixes CVE-2026-35189 (low): a crafted certificate made verification allocate memory quadratically. It affects TLS clients, and servers that verify client certificates.
+- Brotli 1.2.1 (CVE-2026-111497, in the decoder), lz4 1.11.1 (GHSA-mp7c-mfw2-9h8h, in partial block decoding) and SQLite 3.55.0 (CVE-2026-119586, in the command-line shell) fix code Anole does not call.
+
+### Changed
+
+- Also updated: libdeflate 1.27, hiredis 1.5.1, upb from protobuf 37.0.
+- With the new BoringSSL, a TLS server picks the key-exchange group by its own preference order instead of the client's.
+
 ### Fixed
 
 - **An SSE stream served without a park (the handler's own task) no longer hangs its handler when a publish comes as the stream ends** (#266): the publish claimed a sender that nothing would run, and the end waited for it forever, leaking the connection and the subscriber. The end now lets that sender go, and a cancel caught while the stream waited is re-raised.
