@@ -122,12 +122,12 @@ zig-jwt (JWT building and signing)
   Includes: zig-rsa (https://github.com/deatil/zig-rsa, Apache-2.0)
   Linked:   -Dauth=true
 
-upb (protobuf's C runtime) and utf8_range, from protobuf 36.2
+upb (protobuf's C runtime) and utf8_range, from protobuf 37.0
   Licence:  upb: BSD-3-Clause (text in part F). Copyright 2008 Google Inc.
             utf8_range: MIT. Copyright (c) 2019 Yibo Cai, Copyright 2022
             Google LLC
   Source:   https://github.com/protocolbuffers/protobuf (release tarball
-            v36.2): ruby/ext/google/protobuf_c/ruby-upb.c (upb amalgamated)
+            v37.0): ruby/ext/google/protobuf_c/ruby-upb.c (upb amalgamated)
             and third_party/utf8_range
   Linked:   -Dgrpc=true (the C ABI's gRPC server: protobuf <-> JSON with
             the consumer's descriptors); built by build/upb.zig

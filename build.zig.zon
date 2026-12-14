@@ -160,14 +160,14 @@
             .hash = "protobuf-7.0.0-0e82aujmNgDEMIIEm-NBypMzOKX8l0fZK0gyCpbF1tmE",
             .lazy = true,
         },
-        // -Dgrpc: upb, protobuf's C runtime, from the protobuf 36.2 release
+        // -Dgrpc: upb, protobuf's C runtime, from the protobuf 37.0 release
         // tarball (BSD-3-Clause): the amalgamation in
         // ruby/ext/google/protobuf_c and third_party/utf8_range, built by
         // build/upb.zig. Only the C ABI's gRPC server links it (JSON <->
         // protobuf from the consumer's descriptors).
         .upb = .{
-            .url = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.tar.gz",
-            .hash = "N-V-__8AAPJv3gI7D9QT5MqUNa7RaXBRPTLdOd6eUVgbJ0Nm",
+            .url = "https://github.com/protocolbuffers/protobuf/releases/download/v37.0/protobuf-37.0.tar.gz",
+            .hash = "N-V-__8AAEw4-gI9xSIdHEsOKq3s-OS5EMtuUPGNXhs413Sc",
             .lazy = true,
         },
         .yyjson = .{
