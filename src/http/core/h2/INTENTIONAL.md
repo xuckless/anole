@@ -63,7 +63,8 @@ v1.70.0's lib/nghttp2_session.c (the fork, 0f8bc1c).
    (`Limits.empty_frame_burst` and `empty_frame_rate`, 1000 tokens refilled
    at 100/s; D15 point 2; the burst was 100 until grpc's HTTP/2 check sent
    244 unknown types at once, research/s2/h2-m3/ci226.md):
-   DATA with an empty payload and no END_STREAM, HEADERS with an empty
+   DATA with an empty payload, or (as nghttp2 from 1.71) only padding, and
+   no END_STREAM, HEADERS with an empty
    fragment and no END_STREAM (END_HEADERS or not), an empty CONTINUATION
    without END_HEADERS, and every frame of an unknown type but
    PRIORITY_UPDATE (9). nghttp2 charges these to its one glitch budget

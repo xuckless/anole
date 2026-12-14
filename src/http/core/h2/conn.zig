@@ -675,7 +675,8 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
                 try c.consumeNow(if (d.deliver) c.table.get(d.stream_id) else null, 1);
                 if (pad > d.left) return c.terminate(.protocol_error, "DATA: invalid padding");
                 d.pad = pad;
-                if (d.left == 0 and !d.end_stream) try c.chargeEmptyFrame();
+                // Only padding is no data either (nghttp2 1.71).
+                if (d.left == pad and !d.end_stream) try c.chargeEmptyFrame();
             }
             const n: u32 = @intCast(@min(bytes.len - pos.*, d.left));
             if (n == 0 and d.left > 0) return;

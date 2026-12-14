@@ -385,18 +385,19 @@ test "h2 limits: reset flood" {
 
 test "h2 limits: empty frames" {
     const opts: conn.Options = .{ .limits = .{ .empty_frame_rate = 5, .empty_frame_burst = 5 } };
-    // Empty DATA without END_STREAM counts, with it not. A payload of only
-    // padding isn't empty (nghttp2 :6930 charges payloadleft == 0 after the
-    // Pad Length; padding is flow-controlled), the Pad Length alone is.
+    // Empty DATA without END_STREAM counts, with it not. So does a payload
+    // of only padding, or of the Pad Length alone.
     {
         const t = try ready(opts);
         defer t.destroy();
         try t.feed(try t.headers(1, &post, false));
-        for (0..5) |_| try t.feed(try t.data(1, "", false));
+        for (0..3) |_| try t.feed(try t.data(1, "", false));
         try t.feed(try t.data(1, "", true));
         try t.feed(try t.headers(3, &post, false));
+        try t.feed(try t.dataPadded(3, "x", false, 4));
         try t.feed(try t.dataPadded(3, "", false, 4));
-        try expectError(error.ConnectionError, t.feed(try t.dataPadded(3, "", false, 0)));
+        try t.feed(try t.dataPadded(3, "", false, 0));
+        try expectError(error.ConnectionError, t.feed(try t.dataPadded(3, "", false, 4)));
         try expectFrames(try t.drain(), &.{goawayWith(.enhance_your_calm)});
     }
     // Unknown frames count (D15 point 2), and the bucket refills by the
