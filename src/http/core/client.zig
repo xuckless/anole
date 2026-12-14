@@ -3717,6 +3717,11 @@ test "ClientResponse.body: a chunked body takes no hint" {
     _ = try bodyCounts("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", false, 1024, "hello");
 }
 
+test "ClientResponse.body: chunked framing past its limit fails the read" {
+    const ext = &@as([32 * 1024]u8, @splat('x'));
+    _ = try bodyCounts("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;" ++ ext ++ "\r\nx\r\n0\r\n\r\n", false, 1024, error.ChunkFramingTooLarge);
+}
+
 test "parseResponseHeaders: a body under any transfer coding but a lone chunked is refused, and HTTP/1.0 with one is not reused" {
     const Row = struct { head: []const u8, head_request: bool = false, want: error{UnsupportedTransferEncoding}!enum { kept, closed } };
     for ([_]Row{

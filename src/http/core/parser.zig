@@ -29,6 +29,7 @@ pub const ParseError = error{
     UnexpectedContentLength,
     ClosedConnection,
     TooManyHeaders,
+    ChunkFramingTooLarge,
     ParseFailed,
 };
 
@@ -88,6 +89,57 @@ fn faultyFraming(parser: *const c.llhttp_t) bool {
     return transferEncoded(parser) and parser.http_major == 1 and parser.http_minor == 0;
 }
 
+/// llhttp, with what chunked framing (extensions, trailers, chunk-size
+/// lines) a message may carry held to a budget: llhttp bounds none of it,
+/// and none of it is body for `max_body_size` to count, so a peer could
+/// stream it for as long as the request's deadline allows (CVE-2024-22019
+/// is Node's). Each chunk earns `allowance` back, so a body of many small
+/// chunks is fine, but the budget never grows past `max`.
+const Framing = struct {
+    left: usize = max,
+    /// Body bytes llhttp handed over during the current feed (`onBody`).
+    body_len: usize = 0,
+    /// Allowance earned by the chunks that started during it.
+    earned: usize = 0,
+    /// The budget is spent: llhttp is left in the middle of the message, or
+    /// paused at its end, and is not fed again.
+    exceeded: bool = false,
+
+    const max = 16 * 1024;
+    /// Up to 16 hex digits of size and two CRLFs, with room to spare.
+    const allowance = 32;
+
+    fn execute(self: *Framing, parser: *c.llhttp_t, headers_complete: bool, data: []const u8) (ParseError || error{Paused})!void {
+        if (self.exceeded) return error.ChunkFramingTooLarge;
+        // A stopped llhttp consumes nothing, and the flag is up before the
+        // rest of the head is in.
+        const charged = headers_complete and parser.flags & @as(u16, @intCast(c.F_CHUNKED)) != 0 and c.llhttp_get_errno(parser) == c.HPE_OK;
+        self.body_len = 0;
+        self.earned = 0;
+        const err = c.llhttp_execute(parser, data.ptr, data.len);
+        if (charged) {
+            const consumed = if (err == c.HPE_OK) data.len else @intFromPtr(c.llhttp_get_error_pos(parser)) - @intFromPtr(data.ptr);
+            // What a feed earned is spent before the cap applies, or a feed
+            // of small chunks bigger than the budget would be refused.
+            self.left = std.math.sub(usize, self.left + self.earned, consumed - self.body_len) catch {
+                self.exceeded = true;
+                return error.ChunkFramingTooLarge;
+            };
+            self.left = @min(self.left, max);
+        }
+        return switch (err) {
+            c.HPE_OK => {},
+            c.HPE_PAUSED => error.Paused,
+            else => mapError(err),
+        };
+    }
+
+    fn finish(self: *const Framing, parser: *c.llhttp_t) FinishError!void {
+        if (self.exceeded) return error.ChunkFramingTooLarge;
+        return finishParser(parser);
+    }
+};
+
 /// RFC 9110 5.5: a field value excludes trailing SP/HTAB (llhttp strips the
 /// leading ones). A slice shrink only: the value stays a view of the read buffer.
 fn trimOws(value: []const u8) []const u8 {
@@ -101,6 +153,7 @@ pub const RequestParser = struct {
     parser: c.llhttp_t,
     request: *Request,
     state: State = .{},
+    framing: Framing = .{},
 
     const State = struct {
         has_method: bool = false,
@@ -139,6 +192,7 @@ pub const RequestParser = struct {
         self.settings.on_header_value_complete = onHeaderValueComplete;
         self.settings.on_headers_complete = onHeadersComplete;
         self.settings.on_body = onBody;
+        self.settings.on_chunk_header = onChunkHeader;
         self.settings.on_message_complete = onMessageComplete;
 
         c.llhttp_init(&self.parser, c.HTTP_REQUEST, &self.settings);
@@ -153,25 +207,16 @@ pub const RequestParser = struct {
 
     pub fn reset(self: *RequestParser) void {
         self.state = .{};
+        self.framing = .{};
         c.llhttp_reset(&self.parser);
     }
 
     pub fn feed(self: *RequestParser, data: []const u8) (ParseError || error{Paused})!void {
-        const err = c.llhttp_execute(&self.parser, data.ptr, data.len);
-
-        if (err == c.HPE_OK) {
-            return;
-        }
-
-        if (err == c.HPE_PAUSED) {
-            return error.Paused;
-        }
-
-        return mapError(err);
+        return self.framing.execute(&self.parser, self.state.headers_complete, data);
     }
 
     pub fn finish(self: *RequestParser) FinishError!void {
-        return finishParser(&self.parser);
+        return self.framing.finish(&self.parser);
     }
 
     /// Whether the body comes in any transfer coding.
@@ -199,7 +244,7 @@ pub const RequestParser = struct {
     }
 
     pub fn isBodyComplete(self: *RequestParser) bool {
-        return self.state.message_complete;
+        return self.state.message_complete and !self.framing.exceeded;
     }
 
     pub fn messageNeedsEof(self: *RequestParser) bool {
@@ -304,8 +349,15 @@ pub const RequestParser = struct {
         return c.HPE_PAUSED; // Always pause so we can track consumed bytes
     }
 
+    fn onChunkHeader(parser: ?*c.llhttp_t) callconv(.c) c_int {
+        const self: *RequestParser = @fieldParentPtr("parser", parser.?);
+        self.framing.earned += Framing.allowance;
+        return 0;
+    }
+
     fn onBody(parser: ?*c.llhttp_t, at: [*c]const u8, length: usize) callconv(.c) c_int {
         const self: *RequestParser = @fieldParentPtr("parser", parser.?);
+        self.framing.body_len += length;
 
         const available = self.state.body_dest_buf.len - self.state.body_dest_pos;
         const to_copy = @min(length, available);
@@ -347,6 +399,7 @@ pub const ResponseParser = struct {
     response: *ParsedResponse,
     max_headers: usize,
     state: State = .{},
+    framing: Framing = .{},
     /// The request was HEAD, so the response has no body whatever its
     /// headers say. llhttp cannot tell from the response alone.
     head_request: bool = false,
@@ -394,6 +447,7 @@ pub const ResponseParser = struct {
         self.settings.on_header_value_complete = onHeaderValueComplete;
         self.settings.on_headers_complete = onHeadersComplete;
         self.settings.on_body = onBody;
+        self.settings.on_chunk_header = onChunkHeader;
         self.settings.on_message_complete = onMessageComplete;
 
         c.llhttp_init(&self.parser, c.HTTP_RESPONSE, &self.settings);
@@ -405,6 +459,7 @@ pub const ResponseParser = struct {
 
     pub fn reset(self: *ResponseParser) void {
         self.state = .{};
+        self.framing = .{};
         c.llhttp_reset(&self.parser);
     }
 
@@ -417,24 +472,16 @@ pub const ResponseParser = struct {
         self.state.saw_interim = true;
     }
 
-    pub fn feed(self: *ResponseParser, data: []const u8) !void {
-        const err = c.llhttp_execute(&self.parser, data.ptr, data.len);
-
-        if (err == c.HPE_OK) {
-            return;
-        }
-
-        if (err == c.HPE_PAUSED) {
-            return error.Paused;
-        }
-
-        self.state.failed = true;
-        return mapError(err);
+    pub fn feed(self: *ResponseParser, data: []const u8) (ParseError || error{Paused})!void {
+        self.framing.execute(&self.parser, self.state.headers_complete, data) catch |err| {
+            if (err != error.Paused) self.state.failed = true;
+            return err;
+        };
     }
 
     pub fn finish(self: *ResponseParser) FinishError!void {
         errdefer self.state.failed = true;
-        return finishParser(&self.parser);
+        return self.framing.finish(&self.parser);
     }
 
     pub fn hasFailed(self: *const ResponseParser) bool {
@@ -461,7 +508,7 @@ pub const ResponseParser = struct {
     }
 
     pub fn isBodyComplete(self: *ResponseParser) bool {
-        return self.state.message_complete;
+        return self.state.message_complete and !self.framing.exceeded;
     }
 
     pub fn messageNeedsEof(self: *ResponseParser) bool {
@@ -582,8 +629,15 @@ pub const ResponseParser = struct {
         return c.HPE_PAUSED; // Always pause so we can track consumed bytes
     }
 
+    fn onChunkHeader(parser: ?*c.llhttp_t) callconv(.c) c_int {
+        const self: *ResponseParser = @fieldParentPtr("parser", parser.?);
+        self.framing.earned += Framing.allowance;
+        return 0;
+    }
+
     fn onBody(parser: ?*c.llhttp_t, at: [*c]const u8, length: usize) callconv(.c) c_int {
         const self: *ResponseParser = @fieldParentPtr("parser", parser.?);
+        self.framing.body_len += length;
 
         const available = self.state.body_dest_buf.len - self.state.body_dest_pos;
         const to_copy = @min(length, available);

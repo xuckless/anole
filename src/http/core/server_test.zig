@@ -4663,7 +4663,7 @@ test "Server: a request head is served or refused as RFC 9112 asks" {
     }
 }
 
-test "Server: a request body with broken framing is a 400, and the connection closes" {
+test "Server: a request body with broken or endless framing is a 400, and the connection closes" {
     const io = std.testing.io;
     var server = dusty.Server(void).init(std.testing.allocator, io, .{ .listeners = loopback }, {});
     defer server.deinit();
@@ -4681,12 +4681,36 @@ test "Server: a request body with broken framing is a 400, and the connection cl
     defer future.cancel(io) catch {};
     try server.waitReady(io);
 
+    // Each before a pipelined request that must not be served from the
+    // broken stream.
+    const long = &@as([40 * 1024]u8, @splat('0'));
+    const spaces = &@as([40 * 1024]u8, @splat(' '));
+    const ones: *const [60_000]u8 = @ptrCast(&@as([10_000][6]u8, @splat("1\r\nx\r\n".*)));
+    const rows = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "a size that is not hex", "5\r\nhello\r\nzz\r\nxx\r\n0\r\n\r\n", "400" },
+        // The framing around the body has a limit of its own, which no body
+        // limit counts.
+        .{ "a long chunk extension", "1;" ++ long ++ "\r\nx\r\n0\r\n\r\n", "400" },
+        .{ "a long chunk size", long ++ "1\r\nx\r\n0\r\n\r\n", "400" },
+        .{ "a long last chunk size", "1\r\nx\r\n" ++ long ++ "\r\n\r\n", "400" },
+        .{ "a long trailer", "1\r\nx\r\n0\r\nX-Trailer:" ++ spaces ++ "v\r\n\r\n", "400" },
+        // Small chunks earn their own framing, and bank nothing for a long
+        // extension.
+        .{ "many small chunks", ones ++ "0\r\n\r\n", "200" },
+        .{ "a long extension after many small chunks", ones ++ "1;" ++ long ++ "\r\nx\r\n0\r\n\r\n", "400" },
+    };
     var out: [2048]u8 = undefined;
-    // A chunk size that is not hex, then a pipelined request that must
-    // not be served from the broken stream.
-    const resp = try rawAll(io, &server, "POST /take HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nzz\r\nxx\r\n0\r\n\r\nPOST /take HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n", &out);
-    try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 400 "));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, resp, "HTTP/1.1 "));
+    for (rows) |row| {
+        const name, const chunks, const status = row;
+        errdefer std.debug.print("row: {s}\n", .{name});
+        const last = "POST /take HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        const request = try std.mem.concat(std.testing.allocator, u8, &.{ "POST /take HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", chunks, last });
+        defer std.testing.allocator.free(request);
+        const answer = try rawAll(io, &server, request, &out);
+        try std.testing.expectStringStartsWith(answer, "HTTP/1.1 ");
+        try std.testing.expectEqualStrings(status, answer["HTTP/1.1 ".len..][0..3]);
+        try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, status, "200")) 2 else 1), std.mem.count(u8, answer, "HTTP/1.1 "));
+    }
 }
 
 /// Sends `request` and reads until the server closes. False when it has

@@ -3730,6 +3730,7 @@ pub fn Server(comptime Ctx: type) type {
                         error.InvalidStatus,
                         error.InvalidChunkSize,
                         error.UnexpectedContentLength,
+                        error.ChunkFramingTooLarge,
                         error.ParseFailed,
                         => .malformed,
                     };
