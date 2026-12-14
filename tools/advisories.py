@@ -30,7 +30,7 @@ VERSIONED = {
     "libdeflate": ("ebiggers/libdeflate", "1.27", r"libdeflate/archive/refs/tags/v1\.27\.tar"),
     "lz4": ("lz4/lz4", "1.11.1", r"lz4/archive/refs/tags/v1\.11\.1\.tar"),
     "yyjson": ("ibireme/yyjson", "0.13.0", r"yyjson/archive/refs/tags/0\.13\.0\.tar"),
-    "hiredis": ("redis/hiredis", "1.5.0", r"hiredis/archive/refs/tags/v1\.5\.0\.tar"),
+    "hiredis": ("redis/hiredis", "1.5.1", r"hiredis/archive/refs/tags/v1\.5\.1\.tar"),
 }
 BORINGSSL = re.compile(r"google/boringssl/archive/([0-9a-f]{40})\.tar")
 # SQLite: (version, pattern that must match the amalgamation's pin).

@@ -140,7 +140,7 @@ yyjson (JSON reader and writer)
 hiredis (RESP reader)
   Licence:  BSD-3-Clause (text in part F). Copyright (c) 2009-2011 Salvatore
             Sanfilippo, (c) 2010-2011 Pieter Noordhuis, and contributors
-  Source:   https://github.com/redis/hiredis (tag archive v1.5.0)
+  Source:   https://github.com/redis/hiredis (tag archive v1.5.1)
   Linked:   -Dredis=true
 
 pg.zig (PostgreSQL client)
@@ -850,7 +850,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Copied verbatim from the COPYING file of hiredis 1.5.0.
+Copied verbatim from the COPYING file of hiredis 1.5.1.
 
 Copyright (c) 2009-2011, Salvatore Sanfilippo <antirez at gmail dot com>
 Copyright (c) 2010-2011, Pieter Noordhuis <pcnoordhuis at gmail dot com>

@@ -176,8 +176,8 @@
             .lazy = true,
         },
         .hiredis = .{
-            .url = "https://github.com/redis/hiredis/archive/refs/tags/v1.5.0.tar.gz",
-            .hash = "N-V-__8AAPwwCwC-qD60sHS0_NF1XJZ_qtzgIE_XlRCts2kn",
+            .url = "https://github.com/redis/hiredis/archive/refs/tags/v1.5.1.tar.gz",
+            .hash = "N-V-__8AAGs9CwBUzsd9tJ9ke0VMYwW3SLH2UQXlRrkg4Nr_",
             .lazy = true,
         },
         .zig_jwt = .{
