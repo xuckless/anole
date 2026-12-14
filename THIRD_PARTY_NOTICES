@@ -317,9 +317,9 @@ src/cron/vectors_test.zig (cron next-time test vectors)
             91ab895b5a910449e20a6e873cc01a8b27001ad6
   Linked:   tests only
 
-src/http/core/llhttp/ (llhttp 9.3.1, the HTTP/1.1 parser, as dusty
-vendored it; its licence is src/http/core/llhttp/LICENSE)
-  Licence:  MIT. Copyright Fedor Indutny, 2018
+src/http/core/llhttp/ (llhttp 9.5.0, the HTTP/1.1 parser, the files of its
+release; its licence is src/http/core/llhttp/LICENSE)
+  Licence:  MIT. Copyright (c) 2018 Fedor Indutny
   Source:   https://github.com/nodejs/llhttp
   Linked:   always
 
