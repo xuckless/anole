@@ -170,11 +170,16 @@ test "h2 fields: content-length" {
     try expectEqual(Verdict.malformed, verdict(&r, "content-length", "100"));
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, "content-length", "9223372036854775808"));
-    // A plain CONNECT drops it (its body is a tunnel).
-    r = .{};
-    for ([_]Field{ .{ ":method", "CONNECT" }, .{ ":authority", "a:443" }, .{ "content-length", "5" } }) |f| try expectEqual(Verdict.ok, verdict(&r, f[0], f[1]));
-    try expect(r.end());
-    try expect(r.content_length == null);
+    // A CONNECT drops it (its body is a tunnel), plain or extended.
+    for ([_][]const Field{
+        &.{ .{ ":method", "CONNECT" }, .{ ":authority", "a:443" }, .{ "content-length", "5" } },
+        &.{ .{ ":method", "CONNECT" }, .{ ":protocol", "websocket" }, .{ ":scheme", "https" }, .{ ":path", "/" }, .{ ":authority", "a" }, .{ "content-length", "5" } },
+    }) |head| {
+        r = .{};
+        for (head) |f| try expectEqual(Verdict.ok, r.field(f[0], f[1], .{ .connect_protocol = true }));
+        try expect(r.end());
+        try expect(r.content_length == null);
+    }
 }
 
 test "h2 fields: te and the connection-specific fields" {

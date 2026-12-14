@@ -154,13 +154,11 @@ pub const Request = struct {
     /// it is malformed.
     pub fn end(r: *Request) bool {
         const s = r.seen;
-        if (!s.protocol and s.connect) {
-            // A plain CONNECT (RFC 9113 §8.5): :authority, no :scheme or
-            // :path; its body is a tunnel, so content-length is moot.
-            if (s.scheme or s.path or !s.authority) return false;
-            r.content_length = null;
-            return true;
-        }
+        // A CONNECT's body is a tunnel, with :protocol too (nghttp2 1.71):
+        // content-length is moot.
+        if (s.connect) r.content_length = null;
+        // A plain CONNECT (RFC 9113 §8.5): :authority, no :scheme or :path.
+        if (!s.protocol and s.connect) return !s.scheme and !s.path and s.authority;
         if (!(s.method and s.path and s.scheme) or !(s.authority or s.host)) return false;
         // Extended CONNECT (RFC 8441 §4).
         if (s.protocol and (!s.connect or !s.authority)) return false;
