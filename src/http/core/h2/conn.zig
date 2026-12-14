@@ -788,7 +788,8 @@ pub fn Conn(comptime role: Role, comptime H: type) type {
                     .end_stream => return c.terminate(.stream_closed, "HEADERS: stream closed after END_STREAM"),
                     .rst_sent, .unknown => {},
                 }
-                try c.chargeGlitch();
+                // Not charged to the glitch budget: a response head races
+                // our own RST_STREAM at every cancel (nghttp2 1.71).
                 return .ignore;
             }
             if (id & 1 == 0) return c.terminate(.protocol_error, "request HEADERS: invalid stream_id");

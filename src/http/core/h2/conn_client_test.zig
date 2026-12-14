@@ -642,6 +642,19 @@ test "h2 client conn: what the server sends on a stream we reset is ignored" {
     try expectEqual(window, t.c.recv_window + @as(i32, @intCast(t.c.recv_unacked)));
 }
 
+test "h2 client conn: response heads racing our RST_STREAMs are charged to no budget" {
+    const t = try ready(.{ .limits = .{ .glitch_burst = 2, .glitch_rate = 0 } });
+    defer t.destroy();
+    for (0..10) |_| {
+        const s = try t.request(&get, true);
+        const id = s.id;
+        try t.c.reset(s, .cancel);
+        _ = try t.drain();
+        try t.head(id, &ok, true);
+    }
+    try expect(t.c.goaway_sent == null);
+}
+
 test "h2 client conn: a server's RST_STREAMs are charged to no budget" {
     const t = try ready(.{ .http2 = .{ .stream_reset_burst = 2, .stream_reset_rate = 0 } });
     defer t.destroy();

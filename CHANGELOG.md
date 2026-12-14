@@ -18,6 +18,7 @@ breaking changes are listed anyway.
 - **HTTP/2 field checks follow nghttp2 1.71**: an uppercase letter anywhere in a field name is malformed even after another bad byte, and a `host` in request trailers is dropped instead of checked (two used to reset the stream).
 - **HTTP/2: DATA frames that hold only padding count toward the empty-frame budget**, as nghttp2 1.71 counts them.
 - **HTTP/2 with `stream_window` under 65535: a body sent before the peer saw our SETTINGS can end with an empty DATA frame**; that frame used to close the connection with FLOW_CONTROL_ERROR.
+- **The HTTP/2 client no longer charges responses that cross its own RST_STREAM to the peer's glitch budget**: cancelling calls faster than about 330/s for long enough ended the connection.
 
 ## 0.7.0 (2026-11-27)
 
