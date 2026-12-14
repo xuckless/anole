@@ -335,6 +335,8 @@ test "h2 fields: trailers" {
     try expectEqual(Verdict.malformed, r.trailer(":path", "/", .{}));
     try expectEqual(Verdict.malformed, r.trailer("connection", "close", .{}));
     try expectEqual(Verdict.ignore, r.trailer("x", " y", .{}));
+    // host has no place in trailers: dropped each time, empty or not.
+    for ([_][]const u8{ "b.example", "b.example", "" }) |v| try expectEqual(Verdict.ignore, r.trailer("host", v, .{}));
     // A fresh request's trailer refuses pseudo-headers too.
     r = .{};
     try expectEqual(Verdict.malformed, r.trailer(":method", "GET", .{}));

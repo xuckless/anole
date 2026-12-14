@@ -86,12 +86,11 @@ pub const Request = struct {
                 else => return .ignore,
             };
         }
-        return r.onRequestField(tok, name, value, opts);
+        return r.onRequestField(tok, name, value, is_trailer, opts);
     }
 
     /// http_request_on_header.
-    /// (Its trailer flag matters only to nghttp2's priority parse.)
-    fn onRequestField(r: *Request, tok: ?Token, name: []const u8, value: []const u8, opts: Opts) Verdict {
+    fn onRequestField(r: *Request, tok: ?Token, name: []const u8, value: []const u8, is_trailer: bool, opts: Opts) Verdict {
         const t = tok orelse {
             if (name[0] == ':') return .malformed;
             return if (validValueRfc9113(value)) .ok else .ignore;
@@ -124,7 +123,8 @@ pub const Request = struct {
                 if (!validValueRfc9113(value)) return .malformed;
             },
             .host => {
-                if (!check(authority_chars_no_at, value)) return .ignore;
+                // Routing is settled by the head (nghttp2 master).
+                if (is_trailer or !check(authority_chars_no_at, value)) return .ignore;
                 if (!r.pseudo(value, .host)) return .malformed;
             },
             .content_length => {
