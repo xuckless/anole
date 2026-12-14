@@ -1,4 +1,4 @@
-//! facebook/zstd 1.5.7 (release tarball), compression + decompression only:
+//! facebook/zstd 1.6.0 (release tarball), compression + decompression only:
 //! no legacy formats, no dictionary builder, no deprecated zbuff, single-threaded.
 //! On x86_64 the BMI2 Huffman decoder huf_decompress_amd64.S is assembled and
 //! zstd's own DYNAMIC_BMI2 picks BMI2 paths at run time.

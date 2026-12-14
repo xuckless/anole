@@ -89,11 +89,11 @@ zlib-ng 2.3.3 (gzip/deflate, zlib-compat mode)
   Source:   https://github.com/zlib-ng/zlib-ng (tag archive 2.3.3)
   Linked:   -Dcompression=true
 
-zstd 1.5.7 (Zstandard)
+zstd 1.6.0 (Zstandard)
   Licence:  BSD-3-Clause, text in part F (zstd is BSD-3-Clause OR GPL-2.0;
             used under BSD-3-Clause). Copyright (c) Meta Platforms, Inc. and
             affiliates.
-  Source:   https://github.com/facebook/zstd (tag archive v1.5.7)
+  Source:   https://github.com/facebook/zstd (tag archive v1.6.0)
   Linked:   -Dcompression=true
 
 lz4 1.10.0 (LZ4 compression)
@@ -817,7 +817,7 @@ not compiled into BoringSSL and so is not reproduced here.
 F. BSD-3-Clause licence text (zstd, hiredis, protobuf's descriptor.proto, upb)
 -------------------------------------------------------------------------
 
-Copied verbatim from the LICENSE file of zstd 1.5.7.
+Copied verbatim from the LICENSE file of zstd 1.6.0.
 
 BSD License
 
