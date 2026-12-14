@@ -103,9 +103,9 @@ lz4 1.10.0 (LZ4 compression)
   Source:   https://github.com/lz4/lz4 (tag archive v1.10.0)
   Linked:   -Dkafka=true (the Kafka client reads and writes lz4 batches)
 
-Brotli 1.2.0 (Brotli compression)
+Brotli 1.2.1 (Brotli compression)
   Licence:  MIT. Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
-  Source:   https://github.com/google/brotli (tag archive v1.2.0)
+  Source:   https://github.com/google/brotli (tag archive v1.2.1)
   Linked:   -Dbrotli=true (the encoder; the decoder only in Anole's tests)
 
 libdeflate 1.26 (gzip compression of buffered responses)

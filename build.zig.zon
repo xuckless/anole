@@ -124,10 +124,10 @@
             .hash = "N-V-__8AAPZ7fwBg4JoCzM_0o2A8wxH2hsUUeiU1iuZv53L5",
             .lazy = true,
         },
-        // -Dbrotli: google/brotli 1.2.0, built by build/brotli.zig.
+        // -Dbrotli: google/brotli 1.2.1, built by build/brotli.zig.
         .brotli = .{
-            .url = "https://github.com/google/brotli/archive/refs/tags/v1.2.0.tar.gz",
-            .hash = "N-V-__8AAJudKgCQCuIiH6MJjAiIJHfg_tT_Ew-0vZwVkCo_",
+            .url = "https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz",
+            .hash = "N-V-__8AAHajKgD1oXsbBWLJka_y0ZSKZnQaTc6L-KURx6-j",
             .lazy = true,
         },
         // -Dlibdeflate: ebiggers/libdeflate 1.26 (MIT), the compressor

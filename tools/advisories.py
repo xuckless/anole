@@ -26,7 +26,7 @@ VERSIONED = {
     "nghttp3": ("ngtcp2/nghttp3", "1.18.0", r"xuckless/nghttp3/archive/de4bcb905eca28cdfe0e6ef4280b355e1c29660d"),
     "zlib-ng": ("zlib-ng/zlib-ng", "2.3.3", r"zlib-ng/archive/refs/tags/2\.3\.3\.tar"),
     "zstd": ("facebook/zstd", "1.5.7", r"zstd/archive/refs/tags/v1\.5\.7\.tar"),
-    "brotli": ("google/brotli", "1.2.0", r"brotli/archive/refs/tags/v1\.2\.0\.tar"),
+    "brotli": ("google/brotli", "1.2.1", r"brotli/archive/refs/tags/v1\.2\.1\.tar"),
     "libdeflate": ("ebiggers/libdeflate", "1.26", r"libdeflate/archive/refs/tags/v1\.26\.tar"),
     "lz4": ("lz4/lz4", "1.10.0", r"lz4/archive/refs/tags/v1\.10\.0\.tar"),
     "yyjson": ("ibireme/yyjson", "0.13.0", r"yyjson/archive/refs/tags/0\.13\.0\.tar"),
