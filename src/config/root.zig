@@ -112,7 +112,10 @@ pub fn loadSources(gpa: Allocator, config: anytype, options: SourceOptions) Erro
         },
         .os_env => {
             has_env_source = true;
-            const environ = options.environ orelse @panic("anole.config: the .osEnv() source needs SourceOptions.environ");
+            const environ = options.environ orelse {
+                try diag.add(.{ .kind = .invalid, .detail = "the .osEnv() source needs SourceOptions.environ" });
+                return error.InvalidConfig;
+            };
             try env.placeEnviron(&tree, leaves, &env_names, environ);
         },
     };
