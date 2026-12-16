@@ -473,8 +473,15 @@ test "claims: times past what an i64 holds are refused, not a crash" {
     try std.testing.expectEqual(@as(?i64, null), v.integer("exp"));
     try std.testing.expectEqual(@as(?i64, null), v.integer("big"));
     try std.testing.expectEqual(@as(?i64, 1700000000), v.integer("whole"));
+    // A present-but-unusable exp is refused even when exp is not required.
     try std.testing.expectError(error.MissingExpiry, checkClaims(v, .{}, 1700000000));
-    try std.testing.expectError(error.TooOld, checkClaims(v, .{ .require_exp = false, .max_age = .fromSeconds(60) }, 1700000000));
+    try std.testing.expectError(error.MissingExpiry, checkClaims(v, .{ .require_exp = false }, 1700000000));
+    // With a usable exp, an iat past what i64 holds is TooOld under max_age.
+    const claims2 = try std.json.parseFromSliceLeaky(std.json.Value, arena,
+        \\{"exp":9999999999,"iat":-9223372036854775808}
+    , .{});
+    const v2: Verified = .{ .header = .empty, .claims = claims2.object, .alg = .HS256, .kid = null };
+    try std.testing.expectError(error.TooOld, checkClaims(v2, .{ .require_exp = false, .max_age = .fromSeconds(60) }, 1700000000));
 }
 
 test "fuzz: JWS verification and JWK Sets" {

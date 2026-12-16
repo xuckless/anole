@@ -588,7 +588,7 @@ test "token bucket: burst, refill over time, retry-after" {
     try std.testing.expectEqual(@as(u32, 9), (try l.takeAt("b", 1, policy, 500)).remaining);
 }
 
-test "MemoryLimiter: bounded by LRU eviction, idle keys dropped" {
+test "MemoryLimiter: bounded, non-full buckets never evicted, idle keys dropped" {
     var l = MemoryLimiter.init(std.testing.allocator, std.testing.io, .{ .max_entries = 3, .idle = .fromMilliseconds(1000) });
     defer l.deinit();
     // Full again within a second, so idle buckets may go.
@@ -596,11 +596,13 @@ test "MemoryLimiter: bounded by LRU eviction, idle keys dropped" {
     _ = try l.takeAt("a", 1, policy, 0);
     _ = try l.takeAt("b", 1, policy, 1);
     _ = try l.takeAt("c", 1, policy, 2);
-    _ = try l.takeAt("a", 1, policy, 3); // a is now the most recent
-    _ = try l.takeAt("d", 1, policy, 4); // evicts b
+    _ = try l.takeAt("a", 1, policy, 3); // a is now the most recent, and empty
+    // No bucket is full again, so d shares the overflow bucket; b is not
+    // evicted (that would reset its allowance to full).
+    _ = try l.takeAt("d", 1, policy, 4);
     try std.testing.expectEqual(@as(usize, 3), l.count());
     try std.testing.expect(!(try l.takeAt("a", 1, policy, 5)).allowed); // a kept its count
-    try std.testing.expectEqual(@as(u32, 1), (try l.takeAt("b", 1, policy, 6)).remaining); // b started over
+    try std.testing.expectEqual(@as(u32, 0), (try l.takeAt("b", 1, policy, 6)).remaining); // b kept its state
     // Everything idle for over a second goes.
     _ = try l.takeAt("e", 1, policy, 5000);
     try std.testing.expectEqual(@as(usize, 1), l.count());
