@@ -156,7 +156,7 @@ pub fn verify(arena: std.mem.Allocator, token: []const u8, keys: []const Key, po
     const alg_v = header.object.get("alg") orelse return error.UnsupportedAlgorithm;
     if (alg_v != .string) return error.UnsupportedAlgorithm;
     const alg = std.meta.stringToEnum(Alg, alg_v.string) orelse return error.UnsupportedAlgorithm;
-    const kid: ?[]const u8 = if (header.object.get("kid")) |k| (if (k == .string) k.string else null) else null;
+    const kid: ?[]const u8 = if (header.object.get("kid")) |k| (if (k == .string) k.string else return error.Malformed) else null;
     // Critical extensions we do not understand make the token unusable.
     if (header.object.get("crit") != null) return error.UnsupportedAlgorithm;
 
@@ -200,19 +200,39 @@ fn mediaSubtype(typ: []const u8) []const u8 {
     return if (std.ascii.startsWithIgnoreCase(typ, prefix)) typ[prefix.len..] else typ;
 }
 
+/// A NumericDate claim: absent, present but not a whole i64, or its value.
+/// Present-but-invalid must fail closed, not skip the check like absent does.
+const DateClaim = union(enum) { absent, invalid, value: i64 };
+
+fn dateClaim(v: Verified, name: []const u8) DateClaim {
+    if (v.claims.get(name) == null) return .absent;
+    return if (v.integer(name)) |n| .{ .value = n } else .invalid;
+}
+
 fn checkClaims(v: Verified, policy: Policy, now: i64) Error!void {
     // Saturating: the claims are any i64 the issuer wrote.
     const leeway = policy.leeway.toSeconds();
-    if (v.integer("exp")) |exp| {
-        if (now -| leeway >= exp) return error.Expired;
-    } else if (policy.require_exp) return error.MissingExpiry;
-    if (v.integer("nbf")) |nbf| if (now +| leeway < nbf) return error.NotYetValid;
-    if (v.integer("iat")) |iat| {
-        if (now +| leeway < iat) return error.IssuedInFuture;
-        if (policy.max_age) |max| if (now -| iat > max.toSeconds() +| leeway) return error.TooOld;
-    } else if (policy.require_iat) {
-        return error.MissingIssuedAt;
-    } else if (policy.max_age != null) return error.TooOld;
+    switch (dateClaim(v, "exp")) {
+        .value => |exp| if (now -| leeway >= exp) return error.Expired,
+        .invalid => return error.MissingExpiry,
+        .absent => if (policy.require_exp) return error.MissingExpiry,
+    }
+    switch (dateClaim(v, "nbf")) {
+        .value => |nbf| if (now +| leeway < nbf) return error.NotYetValid,
+        .invalid => return error.NotYetValid,
+        .absent => {},
+    }
+    switch (dateClaim(v, "iat")) {
+        .value => |iat| {
+            if (now +| leeway < iat) return error.IssuedInFuture;
+            if (policy.max_age) |max| if (now -| iat > max.toSeconds() +| leeway) return error.TooOld;
+        },
+        .invalid => return error.MissingIssuedAt,
+        .absent => {
+            if (policy.require_iat) return error.MissingIssuedAt;
+            if (policy.max_age != null) return error.TooOld;
+        },
+    }
     if (policy.issuer) |iss| {
         const got = v.string("iss") orelse return error.WrongIssuer;
         if (!std.mem.eql(u8, got, iss)) return error.WrongIssuer;

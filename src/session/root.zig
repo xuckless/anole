@@ -179,6 +179,9 @@ pub const MemoryStore = struct {
             if (e.expires > t) break;
             self.removeLocked(e);
         }
+        // Below capacity again: warn anew on the next fill, so ongoing
+        // eviction is not silent after the first warning.
+        if (self.entries.count() < self.max_entries) self.warned_full = false;
     }
 
     /// `e` was just written: to the front, with its new expiry.
@@ -454,14 +457,23 @@ pub const Middleware = struct {
             if (raw.len != 22) return error.InvalidSessionId;
             const data = (try store.load(req.arena, raw)) orelse return;
             id.* = raw;
-            try deserialize(&req.session, data);
+            deserialize(&req.session, data) catch |err| {
+                // Corrupt stored bytes: no partial session, and no id to
+                // write the partial state back under.
+                req.session.clear();
+                id.* = null;
+                return err;
+            };
         } else {
             const sealed = try decodeBase64(req.arena, raw);
             const plain = try open(req.arena, self.key, self.config.cookie_name, sealed);
             if (plain.len < 8) return error.InvalidSession;
             const expires = std.mem.readInt(i64, plain[0..8], .little);
             if (expires <= std.Io.Clock.real.now(req.io).toSeconds()) return error.SessionExpired;
-            try deserialize(&req.session, plain[8..]);
+            deserialize(&req.session, plain[8..]) catch |err| {
+                req.session.clear();
+                return err;
+            };
         }
         req.session.modified = false;
     }

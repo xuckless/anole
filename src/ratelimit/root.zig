@@ -111,8 +111,9 @@ fn step(tokens: *f64, last_ms: *i64, now_ms: i64, cost: u32, policy: Policy) Res
 }
 
 /// Buckets in this process: bounded, and a bucket is forgotten only when
-/// that loses nothing (it is full again), or as a last resort one that
-/// still has tokens; a throttled bucket is never pushed out by new keys.
+/// that loses nothing (it is full again); a bucket that still holds fewer
+/// tokens than full is never pushed out by new keys — new keys share the
+/// overflow bucket instead.
 pub const MemoryLimiter = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -252,10 +253,9 @@ pub const MemoryLimiter = struct {
     }
 
     /// The bucket a new key may replace: near the least recently used end,
-    /// one that is full again, else one that still has a token; null when
-    /// all of those are throttled.
+    /// one that is full again; null when every bucket in reach still holds
+    /// tokens (evicting one would reset its allowance to full).
     fn victimLocked(self: *MemoryLimiter, now_ms: i64) ?*Bucket {
-        var spare: ?*Bucket = null;
         var node = self.lru.last;
         var seen: usize = 0;
         while (node) |n| : ({
@@ -264,11 +264,9 @@ pub const MemoryLimiter = struct {
         }) {
             if (seen == victim_scan) break;
             const b: *Bucket = @fieldParentPtr("node", n);
-            const tokens = b.tokensAt(now_ms);
-            if (tokens >= b.capacity) return b;
-            if (spare == null and tokens >= 1) spare = b;
+            if (b.tokensAt(now_ms) >= b.capacity) return b;
         }
-        return spare;
+        return null;
     }
 };
 
