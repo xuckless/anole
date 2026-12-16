@@ -175,16 +175,31 @@ pub const Signer = struct {
         try w.writeAll("\n");
         try writeQueryTo(&w, req.query);
         try w.writeAll("\n");
+        // Duplicate names (sorted adjacent) combine into one canonical
+        // line, values comma-joined, and appear once in SignedHeaders.
+        var prev_name: ?[]const u8 = null;
         for (order[0..n]) |i| {
-            try w.writeLower(list[i][0]);
-            try w.writeAll(":");
+            const dup = prev_name != null and std.ascii.eqlIgnoreCase(prev_name.?, list[i][0]);
+            if (dup) {
+                try w.writeAll(",");
+            } else {
+                if (prev_name != null) try w.writeAll("\n");
+                try w.writeLower(list[i][0]);
+                try w.writeAll(":");
+            }
             try w.writeTrimmed(list[i][1]);
-            try w.writeAll("\n");
+            prev_name = list[i][0];
         }
         try w.writeAll("\n");
-        for (order[0..n], 0..) |i, k| {
-            if (k > 0) try w.writeAll(";");
-            try w.writeLower(list[i][0]);
+        try w.writeAll("\n");
+        prev_name = null;
+        for (order[0..n]) |i| {
+            const dup = prev_name != null and std.ascii.eqlIgnoreCase(prev_name.?, list[i][0]);
+            if (!dup) {
+                if (prev_name != null) try w.writeAll(";");
+                try w.writeLower(list[i][0]);
+            }
+            prev_name = list[i][0];
         }
         try w.writeAll("\n");
         try w.writeAll(payload);
@@ -429,13 +444,17 @@ fn pairLess(_: void, a: Pair, b: Pair) bool {
 /// name and then value, an empty value keeping its `=`. Sorting is by the
 /// raw bytes, which orders the same as the encoded ones for the names S3
 /// uses.
-pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
-    if (query.len == 0) return;
-    var sorted: [max_query + 8]Pair = undefined;
+fn sortedQuery(query: []const Pair, sorted: []Pair) error{TooManyHeaders}![]Pair {
     if (query.len > sorted.len) return error.TooManyHeaders;
     @memcpy(sorted[0..query.len], query);
     std.sort.insertion(Pair, sorted[0..query.len], {}, pairLess);
-    for (sorted[0..query.len], 0..) |p, i| {
+    return sorted[0..query.len];
+}
+
+pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
+    if (query.len == 0) return;
+    var sorted: [max_query + 8]Pair = undefined;
+    for (try sortedQuery(query, &sorted), 0..) |p, i| {
         if (i > 0) try w.writeByte('&');
         try uriEncode(w, p[0], false);
         try w.writeByte('=');
@@ -443,12 +462,30 @@ pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
     }
 }
 
-fn writeQueryTo(hw: *HashWriter, query: []const Pair) !void {
+/// Streams the canonical query into the hash in bounded chunks, so a long
+/// query (a huge uploadId, say) signs instead of failing with `NoSpace`.
+fn writeQueryTo(hw: *HashWriter, query: []const Pair) error{ TooManyHeaders, NoSpace }!void {
     if (query.len == 0) return;
-    var buf: [4096]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    writeQuery(&w, query) catch return error.NoSpace;
-    try hw.writeAll(w.buffered());
+    var sorted: [max_query + 8]Pair = undefined;
+    var buf: [1024]u8 = undefined;
+    const encode = struct {
+        fn one(h: *HashWriter, b: []u8, bytes: []const u8) error{NoSpace}!void {
+            var at: usize = 0;
+            while (at < bytes.len) {
+                const chunk = bytes[at..][0..@min(340, bytes.len - at)];
+                var w: std.Io.Writer = .fixed(b);
+                uriEncode(&w, chunk, false) catch return error.NoSpace;
+                h.writeAll(w.buffered()) catch return error.NoSpace;
+                at += chunk.len;
+            }
+        }
+    }.one;
+    for (try sortedQuery(query, &sorted), 0..) |p, i| {
+        if (i > 0) try hw.writeAll("&");
+        try encode(hw, &buf, p[0]);
+        try hw.writeAll("=");
+        try encode(hw, &buf, p[1]);
+    }
 }
 
 // ---------------------------------------------------------------------------

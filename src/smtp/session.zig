@@ -205,16 +205,29 @@ pub const Session = struct {
                 try w.flush();
                 var r = try self.read(ctx, map);
                 if (r.code != 334) return self.refused(ctx, map, .auth, r);
-                // Some servers want the user name inline, some after
-                // "Username:"; the challenge says.
-                try w.print("{s}\r\n", .{try auth.base64(ctx.arena, user)});
-                try w.flush();
-                r = try self.read(ctx, map);
-                if (r.code != 334) return self.refused(ctx, map, .auth, r);
-                try w.print("{s}\r\n", .{try auth.base64(ctx.arena, password)});
-                try w.flush();
-                r = try self.read(ctx, map);
-                if (r.code != 235) return self.refused(ctx, map, .auth, r);
+                // The challenge says what is wanted: usually "Username:"
+                // then "Password:", but a server may ask for the password
+                // first, and a bare 334 means the username. Anything else
+                // is a protocol error — send no credentials into it.
+                if (auth.isChallenge(r.first(), .password)) {
+                    try w.print("{s}\r\n", .{try auth.base64(ctx.arena, password)});
+                    try w.flush();
+                    r = try self.read(ctx, map);
+                    if (r.code != 235) return self.refused(ctx, map, .auth, r);
+                } else if (auth.isChallenge(r.first(), .username) or r.first().len == 0) {
+                    try w.print("{s}\r\n", .{try auth.base64(ctx.arena, user)});
+                    try w.flush();
+                    r = try self.read(ctx, map);
+                    if (r.code != 334) return self.refused(ctx, map, .auth, r);
+                    if (!auth.isChallenge(r.first(), .password))
+                        return ctx.failCode(map, .other, "protocol_error", "{s}:{d}: LOGIN password challenge is not recognised", .{ s.host, s.port });
+                    try w.print("{s}\r\n", .{try auth.base64(ctx.arena, password)});
+                    try w.flush();
+                    r = try self.read(ctx, map);
+                    if (r.code != 235) return self.refused(ctx, map, .auth, r);
+                } else {
+                    return ctx.failCode(map, .other, "protocol_error", "{s}:{d}: LOGIN challenge is not recognised", .{ s.host, s.port });
+                }
             },
         }
     }

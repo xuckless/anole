@@ -1619,13 +1619,13 @@ export fn anole_watch_find(s: ?*anyopaque, name: Str, out: ?*?*anyopaque) i32 {
 }
 
 export fn anole_watch_index(w: ?*const anyopaque) u32 {
-    const en: *const engine.watch.Entry = @ptrCast(@alignCast(w orelse return std.math.maxInt(u32)));
+    const en = engine.ownedBy(engine.watch.Entry, w) orelse return std.math.maxInt(u32);
     return en.index;
 }
 
 export fn anole_watch_listen(w: ?*anyopaque, c: ?*anyopaque, options: ?*const abi.WatchListenOptions, user_data: u64, out: ?*u64) i32 {
     clearError();
-    const en: *engine.watch.Entry = @ptrCast(@alignCast(w orelse return failCode(abi.E_INVALID)));
+    const en = engine.ownedBy(engine.watch.Entry, w) orelse return failCode(abi.E_INVALID);
     const consumer = consumerOf(c) orelse return badPointer(c);
     const o = out orelse return failCode(abi.E_INVALID);
     const opts: abi.WatchListenOptions = if (options) |p| readSized(abi.WatchListenOptions, p) catch |err| return sizedFailure(err) else .{ .size = @sizeOf(abi.WatchListenOptions) };

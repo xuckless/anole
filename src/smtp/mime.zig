@@ -540,17 +540,37 @@ pub const Stuffer = struct {
     pub fn write(self: *Stuffer, w: *Writer, bytes: []const u8) Writer.Error!void {
         var start: usize = 0;
         for (bytes, 0..) |b, i| {
-            if (self.normalize and b == '\n' and !self.prev_cr) {
-                try w.writeAll(bytes[start..i]);
-                try w.writeByte('\r');
-                start = i;
+            if (self.normalize) {
+                // A bare CR is a line break too: emit CRLF for it (and swallow
+                // the LF of a following CRLF, tracked via prev_cr), so a dot
+                // after it is stuffed like any other line-leading dot.
+                if (b == '\r') {
+                    try w.writeAll(bytes[start..i]);
+                    try w.writeAll("\r\n");
+                    start = i + 1;
+                    self.bol = true;
+                    self.prev_cr = true;
+                    continue;
+                }
+                if (b == '\n' and self.prev_cr) {
+                    try w.writeAll(bytes[start..i]);
+                    start = i + 1;
+                    self.bol = true;
+                    self.prev_cr = false;
+                    continue;
+                }
+                if (b == '\n') {
+                    try w.writeAll(bytes[start..i]);
+                    try w.writeByte('\r');
+                    start = i;
+                }
             }
             if (self.bol and b == '.') {
                 try w.writeAll(bytes[start..i]);
                 try w.writeByte('.');
                 start = i;
             }
-            self.bol = b == '\n';
+            self.bol = b == '\n' or (self.normalize and b == '\r');
             self.prev_cr = b == '\r';
         }
         try w.writeAll(bytes[start..]);
