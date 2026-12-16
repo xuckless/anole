@@ -369,8 +369,14 @@ pub const Client = struct {
         const rec: MessageRec = .{ .id = id, .owner = event.owner, .type = event.type, .created_ms = now, .body = body };
         const rec_json = toJson(c.arena, rec) catch return error.OutOfMemory;
         if (try self.store.msgPut(c, id, event.owner, event.id, now, rec_json)) |old| {
+            // A retry of a publish that failed after msgPut committed must
+            // still enqueue: delivery jobs carry a unique key per
+            // (message, endpoint), so re-running is safe and duplicates
+            // insert nothing.
             const o = try parse(MessageRec, c.arena, old);
-            return .{ .message_id = o.id, .deliveries = 0, .duplicate = true };
+            const targets = try self.matching(c, o.owner, o.type, event.endpoint);
+            const n = try self.enqueueDeliveries(tx, c, o.id, targets);
+            return .{ .message_id = o.id, .deliveries = n, .duplicate = true };
         }
 
         const targets = try self.matching(c, event.owner, event.type, event.endpoint);
@@ -402,15 +408,27 @@ pub const Client = struct {
             it.* = .{
                 .kind = job_kind,
                 .args_json = try std.fmt.allocPrint(c.arena, "{{\"message\":\"{s}\",\"endpoint\":\"{s}\"}}", .{ message, eid }),
-                .opts = .{ .queue = o.queue, .attempts = o.attempts, .timeout = timeout },
+                .opts = .{
+                    .queue = o.queue,
+                    .attempts = o.attempts,
+                    .timeout = timeout,
+                    // One delivery job per (message, endpoint), ever: a
+                    // retried publish re-runs enqueue without duplicating.
+                    .unique = .{ .key = try std.fmt.allocPrint(c.arena, "{s}\x00{s}", .{ message, eid }), .scope = .any },
+                },
             };
         }
+        var inserted: u32 = 0;
         if (@TypeOf(tx) == void) {
-            _ = try self.jobs.enqueueMany(c, items);
+            for (try self.jobs.enqueueMany(c, items)) |en| if (en.inserted) {
+                inserted += 1;
+            };
         } else {
-            for (items) |it| _ = try self.jobs.enqueueRawIn(tx, c, it.kind, it.args_json, it.opts);
+            for (items) |it| if ((try self.jobs.enqueueRawIn(tx, c, it.kind, it.args_json, it.opts)).inserted) {
+                inserted += 1;
+            };
         }
-        return @intCast(endpoints.len);
+        return inserted;
     }
 
     // ---- endpoints
@@ -698,9 +716,7 @@ pub const Client = struct {
             permit_finish(breaker, permit, self.io, .success);
             try self.logAttempt(job, args, job.attempt, now_ms, dur, code, "delivered", "", body_kept);
             if (ep.failing_since_ms != null) {
-                ep.failing_since_ms = null;
-                ep.updated_ms = now_ms;
-                try self.saveEndpoint(job, ep);
+                try self.updateEndpointRecord(job, &ep, .clear_failing, now_ms, "");
             }
             return;
         }
@@ -738,18 +754,48 @@ pub const Client = struct {
         job.discard(why);
     }
 
+    /// What a delivery outcome changes on its endpoint record.
+    const EpUpdate = enum { clear_failing, note_failing, disable };
+
+    /// Applies `upd` to a freshly loaded endpoint record and saves it, so a
+    /// concurrent delivery cannot resurrect an endpoint another delivery
+    /// just disabled (or revert edits made since this delivery loaded it).
+    /// `ep` is refreshed with what was saved; a deleted endpoint is skipped.
+    fn updateEndpointRecord(self: *Client, c: anytype, ep: *EndpointRec, upd: EpUpdate, now_ms: i64, reason: []const u8) !void {
+        const fresh = (try self.loadEndpoint(c, ep.id)) orelse return;
+        var rec = fresh;
+        switch (upd) {
+            .clear_failing => {
+                if (!rec.enabled or rec.failing_since_ms == null) {
+                    ep.* = rec;
+                    return;
+                }
+                rec.failing_since_ms = null;
+            },
+            .note_failing => {
+                if (rec.failing_since_ms != null) {
+                    ep.* = rec;
+                    return;
+                }
+                rec.failing_since_ms = now_ms;
+            },
+            .disable => {
+                rec.enabled = false;
+                rec.disabled_reason = reason;
+            },
+        }
+        rec.updated_ms = now_ms;
+        try self.saveEndpoint(c, rec);
+        ep.* = rec;
+    }
+
     fn disable(self: *Client, c: anytype, ep: *EndpointRec, reason: []const u8, now_ms: i64) !void {
-        ep.enabled = false;
-        ep.disabled_reason = reason;
-        ep.updated_ms = now_ms;
-        try self.saveEndpoint(c, ep.*);
+        try self.updateEndpointRecord(c, ep, .disable, now_ms, reason);
     }
 
     fn noteFailure(self: *Client, c: anytype, ep: *EndpointRec, now_ms: i64) !void {
         if (ep.failing_since_ms != null) return;
-        ep.failing_since_ms = now_ms;
-        ep.updated_ms = now_ms;
-        try self.saveEndpoint(c, ep.*);
+        try self.updateEndpointRecord(c, ep, .note_failing, now_ms, "");
     }
 
     /// On the last attempt: the delivery is dead; an endpoint failing for
