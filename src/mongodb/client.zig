@@ -454,7 +454,7 @@ pub const Client = struct {
             var b: bson.Builder = .init(arena);
             try b.begin();
             if (w) |v| switch (v) {
-                .int => |n| try b.append("w", .{ .int32 = @intCast(n) }),
+                .int => |n| if (std.math.cast(i32, n)) |vi| try b.append("w", .{ .int32 = vi }),
                 .string => |s| try b.append("w", .{ .string = s }),
                 else => {},
             };

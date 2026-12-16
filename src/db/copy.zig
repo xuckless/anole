@@ -170,8 +170,26 @@ pub fn encode(w: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
     switch (@typeInfo(T)) {
         .bool => try w.writeAll(if (value) "b1" else "b0"),
         .int, .comptime_int => {
+            // Sign-tagged: a u128 above i128 max must not wrap onto a negative
+            // i128 key. Values too wide for i128/u128 fall back to decimal.
             try w.writeByte('i');
-            try w.writeInt(i128, @intCast(value), .little);
+            if (comptime @typeInfo(T) == .comptime_int or @typeInfo(T).int.signedness == .signed) {
+                if (std.math.cast(i128, value)) |v| {
+                    try w.writeByte('s');
+                    try w.writeInt(i128, v, .little);
+                } else {
+                    try w.writeByte('t');
+                    try w.print("{d}", .{value});
+                }
+            } else {
+                if (std.math.cast(u128, value)) |v| {
+                    try w.writeByte('u');
+                    try w.writeInt(u128, v, .little);
+                } else {
+                    try w.writeByte('t');
+                    try w.print("{d}", .{value});
+                }
+            }
         },
         .float, .comptime_float => {
             try w.writeByte('f');

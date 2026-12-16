@@ -279,7 +279,9 @@ pub fn guarded(c: anytype, g: *Guard, map: ErrorMap, retry: bool, deadline: ?std
         const transient = if (r) |_| false else |_| blk: {
             if (attempt_timed_out) break :blk true;
             const d = lastIn(c) orelse break :blk false;
-            break :blk d.class == .unavailable and !std.mem.eql(u8, d.code, "pool_timeout") and !std.mem.eql(u8, d.code, "circuit_open");
+            // Auth failures are config errors, not transients: retrying them
+            // (and tripping the breaker) only delays the real fix.
+            break :blk d.class == .unavailable and !std.mem.eql(u8, d.code, "pool_timeout") and !std.mem.eql(u8, d.code, "circuit_open") and !std.mem.eql(u8, d.code, "WRONGPASS") and !std.mem.eql(u8, d.code, "NOAUTH");
         };
         const failed = if (r) |_| false else |_| transient;
         if (permit) |p| g.breaker.?.record(p, if (failed) .failure else if (r) |_| .success else |_| .neutral, std.Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds);

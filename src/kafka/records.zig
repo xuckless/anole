@@ -145,7 +145,13 @@ pub fn decode(arena: std.mem.Allocator, data: []const u8, min_offset: i64, max_b
         const last_delta = std.mem.readInt(i32, batch[23..][0..4], .big);
         const first_ts = std.mem.readInt(i64, batch[27..][0..8], .big);
         const count = std.mem.readInt(i32, batch[57..][0..4], .big);
-        next = base_offset + last_delta + 1;
+        next = blk: {
+            const s1 = @addWithOverflow(base_offset, @as(i64, last_delta));
+            if (s1[1] != 0) return error.Corrupt;
+            const s2 = @addWithOverflow(s1[0], @as(i64, 1));
+            if (s2[1] != 0) return error.Corrupt;
+            break :blk s2[0];
+        };
         if (attributes & 0x20 != 0) continue; // a control batch
         if (count < 0) return error.Corrupt;
         const codec = std.enums.fromInt(Codec, attributes & 7) orelse return error.Corrupt;
@@ -159,13 +165,15 @@ pub fn decode(arena: std.mem.Allocator, data: []const u8, min_offset: i64, max_b
         }
         var d: Dec = .init(payload);
         const n: usize = @intCast(count);
-        try out.ensureUnusedCapacity(arena, n);
+        // Every record is at least a length varint, so the count cannot
+        // exceed the payload; never preallocate from the wire count.
+        if (n > payload.len) return error.Corrupt;
         for (0..n) |_| {
             const r = decodeRecord(arena, &d, base_offset, first_ts) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.Corrupt,
             };
-            if (r.offset >= min_offset) out.appendAssumeCapacity(r);
+            if (r.offset >= min_offset) try out.append(arena, r);
         }
     }
     return .{ .records = out.items, .next_offset = next };
@@ -174,6 +182,7 @@ pub fn decode(arena: std.mem.Allocator, data: []const u8, min_offset: i64, max_b
 fn decodeRecord(arena: std.mem.Allocator, d: *Dec, base_offset: i64, first_ts: i64) protocol.Error!Record {
     const len = try d.varint();
     if (len < 0 or @as(usize, @intCast(len)) > d.remaining()) return error.Invalid;
+    const rec_end = d.pos + @as(usize, @intCast(len));
     _ = try d.i8_();
     const ts_delta = try d.varlong();
     const off_delta = try d.varint();
@@ -186,7 +195,18 @@ fn decodeRecord(arena: std.mem.Allocator, d: *Dec, base_offset: i64, first_ts: i
         const k = (try optBytes(d)) orelse return error.Invalid;
         h.* = .{ .key = k, .value = try optBytes(d) };
     }
-    return .{ .offset = base_offset + off_delta, .timestamp_ms = first_ts + ts_delta, .key = key, .value = value, .headers = headers };
+    if (d.pos > rec_end) return error.Invalid;
+    const off = blk: {
+        const s = @addWithOverflow(base_offset, off_delta);
+        if (s[1] != 0) return error.Invalid;
+        break :blk s[0];
+    };
+    const ts = blk: {
+        const s = @addWithOverflow(first_ts, ts_delta);
+        if (s[1] != 0) return error.Invalid;
+        break :blk s[0];
+    };
+    return .{ .offset = off, .timestamp_ms = ts, .key = key, .value = value, .headers = headers };
 }
 
 fn optBytes(d: *Dec) protocol.Error!?[]const u8 {

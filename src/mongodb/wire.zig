@@ -130,13 +130,17 @@ pub const Reply = struct {
     /// kept for the tests' fake server, which reads what clients send.
     sequences: []const u8 = &.{},
 
-    /// The documents of the kind-1 section `identifier`.
+    /// The documents of the kind-1 section `identifier`. Malformed bytes
+    /// (not produced by `parse`) yield an empty iterator, never a panic.
     pub fn sequence(r: Reply, identifier: []const u8) SequenceIterator {
         var rest = r.sequences;
         while (rest.len > 5) {
-            const size: usize = @intCast(std.mem.readInt(i32, rest[1..5], .little));
+            const size_i = std.mem.readInt(i32, rest[1..5], .little);
+            if (size_i < 5) return .{ .rest = &.{} };
+            const size: usize = @intCast(size_i);
+            if (size > rest.len - 1) return .{ .rest = &.{} };
             const section = rest[1 .. 1 + size];
-            const name_end = std.mem.indexOfScalarPos(u8, section, 4, 0).?;
+            const name_end = std.mem.indexOfScalarPos(u8, section, 4, 0) orelse return .{ .rest = &.{} };
             if (std.mem.eql(u8, section[4..name_end], identifier)) return .{ .rest = section[name_end + 1 ..] };
             rest = rest[1 + size ..];
         }
@@ -149,7 +153,10 @@ pub const SequenceIterator = struct {
 
     pub fn next(it: *SequenceIterator) ?bson.Document {
         if (it.rest.len == 0) return null;
-        const doc = bson.Document.fromPrefix(it.rest) catch unreachable;
+        const doc = bson.Document.fromPrefix(it.rest) catch {
+            it.rest = &.{};
+            return null;
+        };
         it.rest = it.rest[doc.bytes.len..];
         return doc;
     }
