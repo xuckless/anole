@@ -26,9 +26,15 @@ pub fn get(name: []const u8) ?[]const u8 {
 /// development in a Debug build and production in a release build;
 /// production in tests. Not cached. An `ANOLE_ENV` that names neither is
 /// production here; the server refuses it (`InvalidEnvironmentVariable`).
+var warned_bad_env: std.atomic.Value(bool) = .init(false);
+
 pub fn environment() Environment {
     if (url.realEnv(null, "ANOLE_ENV")) |v| {
         if (std.meta.stringToEnum(Environment, v)) |e| return e;
+        // Fail-safe direction is production, but say so once: a typo here
+        // silently selects production defaults and no `.env` files.
+        if (!warned_bad_env.swap(true, .acq_rel))
+            log.err("ANOLE_ENV={s} names no environment (development|production); using production", .{v});
         return .production;
     }
     if (builtin.is_test) return .production;

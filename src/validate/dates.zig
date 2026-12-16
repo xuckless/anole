@@ -497,7 +497,8 @@ fn daysInMonth(year: u32, month: u32) u32 {
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
-/// `days_from_civil`).
+/// `days_from_civil`). Twin of `anole.civil`'s copy: this file is its own
+/// module (see build.zig), so it cannot import the shared one.
 fn daysFromCivil(year: i64, month: u32, day: u32) i64 {
     const y = if (month <= 2) year - 1 else year;
     const era = @divFloor(y, 400);

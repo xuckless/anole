@@ -124,6 +124,15 @@ pub fn newId(io: std.Io, out: []u8) void {
     randomHex(io, out);
 }
 
+/// `src[0..n]` with `n <= max` and no trailing partial UTF-8 sequence:
+/// a byte cut can leave a lone lead byte, making the JSON invalid.
+fn utf8Fit(src: []const u8, max: usize) usize {
+    var n = @min(src.len, max);
+    var steps: usize = 0;
+    while (n > 0 and steps < 4 and !std.unicode.utf8ValidateSlice(src[0..n])) : (steps += 1) n -= 1;
+    return n;
+}
+
 /// A finished span, as the exporter queues it.
 pub const Span = struct {
     trace_id: [32]u8,
@@ -243,7 +252,7 @@ pub const Span = struct {
         }
 
         fn put(dst: []u8, src: []const u8) u8 {
-            const n = @min(dst.len, src.len);
+            const n = utf8Fit(src, dst.len);
             @memcpy(dst[0..n], src[0..n]);
             return @intCast(n);
         }
@@ -772,7 +781,7 @@ pub const Middleware = struct {
         const route = if (req.route) |r| r.path else "unmatched";
         span.method_len = @intCast(method.len);
         @memcpy(span.method[0..method.len], method);
-        span.route_len = @intCast(@min(route.len, span.route.len));
+        span.route_len = @intCast(utf8Fit(route, span.route.len));
         @memcpy(span.route[0..span.route_len], route[0..span.route_len]);
         const name = std.fmt.bufPrint(&span.name, "{s} {s}", .{ method, route[0..span.route_len] }) catch span.name[0..0];
         span.name_len = @intCast(name.len);

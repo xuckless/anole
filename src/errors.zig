@@ -200,7 +200,8 @@ pub const Context = struct {
 pub fn redactUrl(url: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void {
     const scheme_end = std.mem.indexOf(u8, url, "://") orelse return w.writeAll(url);
     const rest = url[scheme_end + 3 ..];
-    const at = std.mem.lastIndexOfScalar(u8, rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len], '@') orelse return w.writeAll(url);
+    const auth_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const at = std.mem.lastIndexOfScalar(u8, rest[0..auth_end], '@') orelse return w.writeAll(url);
     const userinfo = rest[0..at];
     const colon = std.mem.indexOfScalar(u8, userinfo, ':') orelse return w.writeAll(url);
     try w.writeAll(url[0 .. scheme_end + 3]);

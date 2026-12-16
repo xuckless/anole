@@ -128,17 +128,20 @@ pub fn Family(comptime T: type) type {
         series: std.StringArrayHashMapUnmanaged(*T) = .empty,
 
         /// The series for these label values (as many as the labels).
+        /// The map key length-prefixes each value, so values of any length
+        /// (or containing NULs) stay distinct — no fixed buffer to truncate.
         pub fn with(self: *Self, values: []const []const u8) *T {
             std.debug.assert(values.len == self.labels.len);
             const io = self.registry.io;
             const gpa = self.registry.gpa;
-            var key_buf: [512]u8 = undefined;
-            var w: std.Io.Writer = .fixed(&key_buf);
+            var kb: std.Io.Writer.Allocating = .init(gpa);
+            defer kb.deinit();
+            const w = &kb.writer;
             for (values) |v| {
-                w.writeAll(v) catch break;
-                w.writeByte(0) catch break;
+                w.writeInt(u32, @intCast(@min(v.len, std.math.maxInt(u32))), .little) catch @panic("OOM");
+                w.writeAll(v) catch @panic("OOM");
             }
-            const key = w.buffered();
+            const key = kb.written();
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
             if (self.series.get(key)) |s| return s;
@@ -220,15 +223,22 @@ fn writeFloat(w: *std.Io.Writer, v: f64) !void {
     try w.print("{d}", .{v});
 }
 
-/// `{a="x",b="y"}` from the NUL-separated values in `key`, plus `le`.
+/// `{a="x",b="y"}` from the length-prefixed values in `key`, plus `le`.
 fn writeLabels(w: *std.Io.Writer, names: []const []const u8, key: []const u8, le_name: ?[]const u8, le: ?f64) !void {
     if (names.len == 0 and le_name == null) return;
     try w.writeByte('{');
-    var it = std.mem.splitScalar(u8, key, 0);
+    var pos: usize = 0;
     for (names, 0..) |n, i| {
         if (i > 0) try w.writeByte(',');
         try w.print("{s}=\"", .{n});
-        try escape(w, it.next() orelse "");
+        var value: []const u8 = "";
+        if (pos + 4 <= key.len) {
+            const len: usize = std.mem.readInt(u32, key[pos..][0..4], .little);
+            pos += 4;
+            value = key[pos..][0..@min(len, key.len - pos)];
+            pos += len;
+        }
+        try escape(w, value);
         try w.writeByte('"');
     }
     if (le_name) |ln| {
@@ -323,9 +333,15 @@ pub const Registry = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         for (list.items) |f| if (std.mem.eql(u8, f.name, name)) {
-            std.debug.assert(f.labels.len == labels.len);
+            if (f.labels.len != labels.len) std.debug.panic("anole.metrics: metric '{s}' re-registered with different labels", .{name});
+            if (T == Histogram and !std.mem.eql(f64, f.buckets, buckets)) std.debug.panic("anole.metrics: histogram '{s}' re-registered with different buckets", .{name});
             return f;
         };
+        // The same name under another kind would render two HELP/TYPE
+        // blocks, which Prometheus rejects: a setup-time programming error.
+        if (comptime T != Counter) for (self.counters.items) |f| if (std.mem.eql(u8, f.name, name)) std.debug.panic("anole.metrics: '{s}' is already a counter", .{name});
+        if (comptime T != Gauge) for (self.gauges.items) |f| if (std.mem.eql(u8, f.name, name)) std.debug.panic("anole.metrics: '{s}' is already a gauge", .{name});
+        if (comptime T != Histogram) for (self.histograms.items) |f| if (std.mem.eql(u8, f.name, name)) std.debug.panic("anole.metrics: '{s}' is already a histogram", .{name});
         const f = try self.gpa.create(Family(T));
         errdefer self.gpa.destroy(f);
         f.* = .{ .registry = self, .name = name, .help = help, .labels = labels };
