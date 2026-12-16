@@ -251,7 +251,7 @@ fn typeParts(comptime T: type, comptime nullable: bool, comptime where: []const 
             .c => {},
         },
         .array => |a| {
-            if (a.child == u8) return .{ .kind = typeKind("string", nullable), .keywords = &.{count("maxLength", a.len)} };
+            if (a.child == u8) return .{ .kind = typeKind("string", nullable), .keywords = &.{ count("minLength", a.len), count("maxLength", a.len) } };
             const item = typeParts(a.child, false, where ++ "[]", stack, refs);
             return .{ .kind = typeKind("array", nullable), .keywords = &.{ count("minItems", a.len), count("maxItems", a.len) }, .items = &item };
         },

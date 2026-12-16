@@ -353,15 +353,24 @@ fn tagsMember(a: Allocator, e: Entry, opts: Options, used_tags: *std.StringHashM
     return .{ .array = try a.dupe(Node, &.{str(tag)}) };
 }
 
-/// The operationId, unique within the document.
+/// The operationId, unique within the document. Every emitted name (base or
+/// suffixed) is recorded, so an explicit `getX_1` can't collide with the
+/// suffix minted for a duplicate `getX`.
 fn uniqueId(a: Allocator, e: Entry, used_ids: *std.StringHashMapUnmanaged(u32)) ![]const u8 {
     const base = e.op.operation_id orelse try defaultId(a, e.verb, e.path);
-    if (used_ids.get(base)) |n| {
+    var n = used_ids.get(base) orelse {
+        try used_ids.put(a, base, 1);
+        return base;
+    };
+    while (true) {
         try used_ids.put(a, base, n + 1);
-        return std.fmt.allocPrint(a, "{s}_{d}", .{ base, n + 1 });
+        const candidate = try std.fmt.allocPrint(a, "{s}_{d}", .{ base, n + 1 });
+        if (used_ids.get(candidate) == null) {
+            try used_ids.put(a, candidate, 1);
+            return candidate;
+        }
+        n = used_ids.get(candidate).?;
     }
-    try used_ids.put(a, base, 1);
-    return base;
 }
 
 /// `parameters`: the operation's, the path's that it leaves out, the middleware's.
@@ -484,15 +493,15 @@ fn responseNode(a: Allocator, r: Operation.Response, error_format: root.ErrorFor
     });
 }
 
-/// The `security` of a route: the schemes its middleware requires.
+/// The `security` of a route: the schemes its middleware requires, each
+/// carrying only the roles of the middleware that required it.
 fn securityNode(a: Allocator, e: Entry) !?Node {
     var declared: std.ArrayList([]const u8) = .empty;
     var required: std.ArrayList([]const u8) = .empty;
-    var roles: std.ArrayList([]const u8) = .empty;
+    var required_roles: std.ArrayList(std.ArrayList([]const u8)) = .empty;
     var any_security = false;
     for (e.middleware) |info| {
         for (info.schemes) |sc| try declared.append(a, sc.name);
-        for (info.roles) |r| try roles.append(a, r);
         const sec = info.security orelse continue;
         any_security = true;
         const wanted: []const []const u8 = switch (sec) {
@@ -500,16 +509,27 @@ fn securityNode(a: Allocator, e: Entry) !?Node {
             .schemes => |s| s,
         };
         for (wanted) |name| {
-            var present = false;
-            for (required.items) |q| if (std.mem.eql(u8, q, name)) {
-                present = true;
+            var slot: ?usize = null;
+            for (required.items, 0..) |q, idx| if (std.mem.eql(u8, q, name)) {
+                slot = idx;
             };
-            if (!present) try required.append(a, name);
+            const idx = slot orelse blk: {
+                try required.append(a, name);
+                try required_roles.append(a, .empty);
+                break :blk required.items.len - 1;
+            };
+            for (info.roles) |r| {
+                var dup = false;
+                for (required_roles.items[idx].items) |have| if (std.mem.eql(u8, have, r)) {
+                    dup = true;
+                };
+                if (!dup) try required_roles.items[idx].append(a, r);
+            }
         }
     }
     if (!any_security) return null;
     var alts: std.ArrayList(Node) = .empty;
-    for (required.items) |name| {
+    for (required.items, required_roles.items) |name, roles| {
         var rs: std.ArrayList(Node) = .empty;
         for (roles.items) |r| try rs.append(a, str(r));
         try alts.append(a, .{ .object = try a.dupe(Member, &.{.{ .key = name, .value = .{ .array = rs.items } }}) });
