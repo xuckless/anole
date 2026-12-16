@@ -421,7 +421,12 @@ pub const Topics = struct {
                         if (buf) |b| {
                             b[n] = sub;
                             n += 1;
-                        } else self.startSender(io, sub);
+                        } else {
+                            // Never spawn under the hub mutex (startSender's
+                            // failure path re-locks it): idle the claim; the
+                            // next publish/tick starts the sender.
+                            _ = sub.transition(.sender_idle);
+                        }
                     }
                     continue;
                 }
@@ -432,7 +437,9 @@ pub const Topics = struct {
                 if (buf) |b| {
                     b[n] = sub;
                     n += 1;
-                } else self.startSender(io, sub);
+                } else {
+                    _ = sub.transition(.sender_idle);
+                }
             }
             if (buf) |b| starting = b[0..n];
         }
@@ -720,7 +727,7 @@ pub const Topics = struct {
         if (draining) {
             try self.queueDrainEnd(sub);
         } else {
-            try self.queueReplayLocked(sub, last_header, opts.last);
+            try self.queueReplayLocked(sub, last_header, opts.last, null);
             // The end a publish past the cap queued before a failed park
             // went with the queue `abandon` dropped (#263): the queue
             // carries it, so it goes in again, after the replay.
@@ -848,7 +855,8 @@ pub const Topics = struct {
     }
 
     /// Queues the replay (S7, S8) after the joins. Under the mutex.
-    fn queueReplayLocked(self: *Topics, sub: *Subscriber, last_header: ?[]const u8, last_n: u16) error{OutOfMemory}!void {
+    /// `only` restricts the replay to one topic (a later `join`); null is all.
+    fn queueReplayLocked(self: *Topics, sub: *Subscriber, last_header: ?[]const u8, last_n: u16, only: ?*Topic) error{OutOfMemory}!void {
         const cfg = self.options.replay orelse return;
         const joined = sub.memberships.items;
         if (joined.len == 0) return;
@@ -863,6 +871,7 @@ pub const Topics = struct {
             if (!all_gap) {
                 const last = parsed.?.seq;
                 for (joined) |m| {
+                    if (only) |o| if (m.topic != o) continue;
                     const t = m.topic;
                     if (last < t.ring.complete_after) {
                         try gap_topics.append(self.gpa, t.name);
@@ -887,11 +896,15 @@ pub const Topics = struct {
             if (all_gap) {
                 entries.clearRetainingCapacity();
                 gap_topics.clearRetainingCapacity();
-                for (joined) |m| try gap_topics.append(self.gpa, m.topic.name);
+                for (joined) |m| {
+                    if (only) |o| if (m.topic != o) continue;
+                    try gap_topics.append(self.gpa, m.topic.name);
+                }
             }
             _ = self.n_resumed.fetchAdd(1, .monotonic);
         } else if (last_n > 0) {
             for (joined) |m| {
+                if (only) |o| if (m.topic != o) continue;
                 const t = m.topic;
                 var node = t.ring.list.last;
                 var taken: u16 = 0;
@@ -904,6 +917,12 @@ pub const Topics = struct {
                 var cur = first;
                 while (cur) |n| : (cur = n.next) try entries.append(self.gpa, replay.Entry.fromTopicNode(n));
             }
+            // The same caps as the resume path: a `last` replay is bounded
+            // in entries and queued bytes, never just by the ring sizes.
+            if (entries.items.len > cfg.max_per_resume) entries.clearRetainingCapacity();
+            var bytes: usize = 0;
+            for (entries.items) |e| bytes += e.payload.cost();
+            if (bytes > self.options.max_queued_bytes) entries.clearRetainingCapacity();
         } else return;
 
         std.mem.sort(*replay.Entry, entries.items, {}, struct {
@@ -1233,6 +1252,8 @@ pub const Topics = struct {
         var n: usize = 0;
         var ends: [stack_snapshot]*Subscriber = undefined;
         var ne: usize = 0;
+        var spill: std.ArrayList(*Subscriber) = .empty;
+        defer spill.deinit(self.gpa);
         var more = false;
         self.mutex.lockUncancelable(io);
         if (exec < self.execs.len) {
@@ -1257,9 +1278,13 @@ pub const Topics = struct {
                         self.heartbeat_payload.retain();
                         if (sub.queue.push(self.gpa, self.heartbeat_payload)) |_| {
                             sub.last_write_ms = now_ms;
-                            if (n < stack.len and sub.claimSender()) {
-                                stack[n] = sub;
-                                n += 1;
+                            if (sub.claimSender()) {
+                                if (n < stack.len) {
+                                    stack[n] = sub;
+                                    n += 1;
+                                } else spill.append(self.gpa, sub) catch {
+                                    _ = sub.transition(.sender_idle);
+                                };
                             }
                         } else |_| self.heartbeat_payload.release(self.gpa);
                     }
@@ -1283,6 +1308,7 @@ pub const Topics = struct {
         if (self.metrics != null) self.syncMetrics(self.topics.count(), self.store.bytes);
         self.mutex.unlock(io);
         for (stack[0..n]) |sub| self.startSender(io, sub);
+        for (spill.items) |sub| self.startSender(io, sub);
         for (ends[0..ne]) |sub| self.startEnd(sub);
         return more;
     }
@@ -1676,7 +1702,11 @@ pub const Subscriber = struct {
             if (!sub.accepts()) return error.Closed;
             hub.joinLocked(sub, topic) catch |err| return err;
             if (opts.last > 0) {
-                hub.queueReplayLocked(sub, null, opts.last) catch return error.OutOfMemory;
+                var only: ?*Topics.Topic = null;
+                for (sub.memberships.items) |m| if (std.mem.eql(u8, m.topic.name, topic)) {
+                    only = m.topic;
+                };
+                hub.queueReplayLocked(sub, null, opts.last, only) catch return error.OutOfMemory;
                 start = sub.queue.len() > 0 and sub.claimSender();
             }
         }

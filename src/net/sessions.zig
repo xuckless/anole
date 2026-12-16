@@ -13,22 +13,25 @@ const std = @import("std");
 pub const PeerKey = struct {
     family: u8,
     port: u16,
+    /// The IPv6 interface/scope (0 for IPv4): the same link-local address on
+    /// two interfaces is two peers.
+    iface: u32,
     addr: [16]u8,
 
     pub fn of(address: std.Io.net.IpAddress) PeerKey {
         switch (address) {
             .ip4 => |a| {
-                var k: PeerKey = .{ .family = 4, .port = a.port, .addr = @splat(0) };
+                var k: PeerKey = .{ .family = 4, .port = a.port, .iface = 0, .addr = @splat(0) };
                 @memcpy(k.addr[0..4], &a.bytes);
                 return k;
             },
             .ip6 => |a| {
                 if (std.mem.eql(u8, a.bytes[0..12], &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff })) {
-                    var k: PeerKey = .{ .family = 4, .port = a.port, .addr = @splat(0) };
+                    var k: PeerKey = .{ .family = 4, .port = a.port, .iface = a.interface.index, .addr = @splat(0) };
                     @memcpy(k.addr[0..4], a.bytes[12..16]);
                     return k;
                 }
-                return .{ .family = 6, .port = a.port, .addr = a.bytes };
+                return .{ .family = 6, .port = a.port, .iface = a.interface.index, .addr = a.bytes };
             },
         }
     }
