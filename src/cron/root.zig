@@ -332,7 +332,7 @@ fn bits(text: []const u8, f: Field, base: usize, d: *Diagnostic) error{Bad}!stru
             b = if (step != 1 or std.mem.indexOfScalar(u8, item, '/') != null) hi else a;
         }
         if (a < lo or b > hi or a > b) return fail(d, field, base, "value out of range");
-        var v = a;
+        var v: u64 = a;
         while (v <= b) : (v += step) out |= @as(u64, 1) << @intCast(v);
     }
     return .{ .bits = out, .last = last };
@@ -358,12 +358,15 @@ fn parseDow(text: []const u8, base: usize, d: *Diagnostic, s: *Fields) error{Bad
         if (std.mem.indexOfScalar(u8, item, '-')) |dash| {
             if (std.mem.indexOfScalar(u8, item, '/') == null) {
                 const a = dowValue(item[0..dash]) orelse return fail(d, field, base, "bad weekday");
-                const b = dowValue(item[dash + 1 ..]) orelse return fail(d, field, base, "bad weekday");
+                // Raw end: "7" stays 7 here so "0-7" is every day, not Sunday
+                // only (dowValue would fold it to 0 before the loop can walk).
+                const b_raw = dowRaw(item[dash + 1 ..]) orelse return fail(d, field, base, "bad weekday");
                 // A range may wrap past Saturday ("sat-sun", "5-7").
-                var v = a;
-                while (true) : (v = (v + 1) % 7) {
-                    s.dow |= @as(u8, 1) << @intCast(v);
-                    if (v == b) break;
+                var v: u32 = a;
+                while (true) : (v += 1) {
+                    s.dow |= @as(u8, 1) << @intCast(v % 7);
+                    if (v == b_raw) break;
+                    if (v > 7) break; // unreachable for a<=6, b_raw<=7; bounds the walk
                 }
                 continue;
             }
@@ -379,7 +382,10 @@ fn parseDow(text: []const u8, base: usize, d: *Diagnostic, s: *Fields) error{Bad
                 w += 1;
                 i += 3;
             } else {
-                buf[w] = if (item[i] == '7' and (i == 0 or !std.ascii.isDigit(item[i - 1])) and (i + 1 == item.len or !std.ascii.isDigit(item[i + 1]))) '0' else item[i];
+                // A standalone 7 is Sunday (0); as a range end ("0-7/2") it is
+                // Saturday's next day, so hand bits() the range 0-6 instead.
+                const is_seven = item[i] == '7' and (i == 0 or !std.ascii.isDigit(item[i - 1])) and (i + 1 == item.len or !std.ascii.isDigit(item[i + 1]));
+                buf[w] = if (is_seven and i > 0 and item[i - 1] == '-') '6' else if (is_seven) '0' else item[i];
                 w += 1;
                 i += 1;
             }
@@ -393,6 +399,13 @@ fn dowValue(tok: []const u8) ?u8 {
     const v = std.fmt.parseInt(u8, tok, 10) catch return null;
     if (v == 7) return 0;
     return if (v <= 6) v else null;
+}
+
+/// Weekday as written, 0-7: names are 0-6 and only the digit "7" is 7.
+fn dowRaw(tok: []const u8) ?u32 {
+    if (tok.len == 3) for (day_names, 0..) |n, i| if (std.ascii.eqlIgnoreCase(n, tok)) return @intCast(i);
+    const v = std.fmt.parseInt(u32, tok, 10) catch return null;
+    return if (v <= 7) v else null;
 }
 
 test {
