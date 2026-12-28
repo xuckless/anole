@@ -109,29 +109,21 @@ jobs:
           cache-key: release-quic-interop
       - name: Fetch dependencies (retried)
         run: for i in 1 2 3 4 5; do zig build --fetch=all && exit 0; sleep $((i * 5)); done; exit 1
-      # As in ci.yml (#54): the PPA, else the cached packages; with neither
-      # the release checks fail (--required).
-      - name: tshark packages of the last good install
-        id: tshark-week
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6 (v6.1.0)
+      # A release is not checked without its traces: no tshark fails the job.
+      - name: Python 3.13 and tshark
+        timeout-minutes: 12
+        uses: ./.github/actions/interop-tools
         with:
-          path: ~/tshark-debs
-          key: tshark-debs-${{ runner.os }}-${{ steps.tshark-week.outputs.week }}
-          restore-keys: tshark-debs-${{ runner.os }}-
-      - name: Install tshark
-        timeout-minutes: 10
-        run: tests/interop/install-tshark.sh --required ~/tshark-debs
-      # The interop server built here in ReleaseFast; run.sh would build it
-      # ReleaseSafe.
+          required: true
+      # ReleaseFast here; run.sh would build the server ReleaseSafe.
       - name: Build the interop server
         timeout-minutes: 19
         run: zig build h3-interop-server -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseFast --prefix "$RUNNER_TEMP/fast" --summary all
       - name: tests/interop/run.sh
-        run: tests/interop/run.sh ngtcp2,quic-go
         env:
           ANOLE_INTEROP_WORK: ${{ runner.temp }}/interop
           ANOLE_INTEROP_BIN: ${{ runner.temp }}/fast/bin/h3-interop-server
+        run: tests/interop/run.sh ngtcp2,quic-go
       - name: Container logs and states
         if: failure()
         uses: ./.github/actions/docker-logs
