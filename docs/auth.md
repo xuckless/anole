@@ -366,8 +366,16 @@ fn requireLogin(req: *anole.Request, _: *anole.Response, next: anole.Next) !void
 
 const sessions = app.middleware(try anole.session.Middleware.init(.{ .key = key }));
 const web = app.group("", .{sessions});
-web.post("/login", login);                        // sets req.session "user"
+web.post("/login", login);
 web.with(.{requireLogin}).get("/me", me);
+```
+
+Once `login` has checked the password, it renews the session ID, so that one
+planted before the login is worth nothing, and then signs in:
+
+```zig
+try anole.session.regenerate(req);
+try req.session.set("user", user_id);
 ```
 
 ### A new session at sign-in
