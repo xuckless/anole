@@ -16,7 +16,7 @@ public Zig name the skill mentions, for a check that they all exist.
 - **`anole init` / `anole new`** write it into new projects as
   `.claude/skills/anole-zig/`, plus a line in `AGENTS.md` that points at it.
 - **`anole skill install [--project|--user]`** installs it into an existing
-  project or your user skills directory (coming in 0.7.1).
+  project or your user skills directory (not released yet).
 - **`npx skills add xuckless/anole`** installs it from this repository's
   `skills/anole-zig/` path. Pin the tag that matches the Anole version in your
   `build.zig.zon`.
