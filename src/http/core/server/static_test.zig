@@ -5,6 +5,7 @@
 const std = @import("std");
 const dusty = @import("../root.zig");
 const test_socket = @import("test_socket.zig");
+const Static = @import("static.zig").Static;
 const loopback: []const dusty.Listener = &.{.{ .address = .{ .ip = .{ .ip4 = .loopback(0) } } }};
 
 /// Serves `dir` at `prefix`, sends `request` on one connection and returns
@@ -141,6 +142,28 @@ test "static: a directory redirects to its slash, then serves its index" {
     try std.testing.expect(std.mem.startsWith(u8, index, "HTTP/1.1 200"));
     try std.testing.expectEqualStrings("text/html; charset=UTF-8", header(index, "Content-Type").?);
     try std.testing.expectEqualStrings("<h1>docs</h1>", body(index));
+}
+
+test "static: the index redirect for an empty path keeps to this host" {
+    const h = struct {
+        var dir: std.Io.Dir = undefined;
+        fn handle(req: *dusty.Request, res: *dusty.Response) !void {
+            // An HTTP/2 request with a scheme of its own may name no path.
+            req.url = "?x=1";
+            const files: Static = .{ .dir = dir, .options = .{} };
+            if (!try files.serve(req, res)) return error.NotFound;
+        }
+    };
+    var tmp = try testDir();
+    defer tmp.cleanup();
+    h.dir = tmp.dir;
+    var server = dusty.Server(void).init(std.testing.allocator, std.testing.io, .{ .listeners = loopback }, {});
+    defer server.deinit();
+    server.router.get("/", h.handle);
+    var out: [4096]u8 = undefined;
+    const got = try send(&server, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out);
+    try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 301"));
+    try std.testing.expectEqualStrings("/?x=1", header(got, "Location").?);
 }
 
 test "static: missing files and escapes from the directory are 404s" {
