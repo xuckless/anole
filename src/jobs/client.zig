@@ -545,6 +545,22 @@ pub const Client = struct {
         return T.job;
     }
 
+    /// Why `F` is not a handler for jobs of `Args`, or null. The state's type
+    /// is the compiler's to check, at the call.
+    fn handlerProblem(comptime F: type, comptime Args: type) ?[]const u8 {
+        const expected = @typeName(F) ++ " is not a job handler for " ++ @typeName(Args) ++
+            ": it takes (*anole.jobs.Job, the args), with the server's state first on a server with state";
+        const info = switch (@typeInfo(F)) {
+            .@"fn" => |f| f,
+            else => return expected,
+        };
+        const n = info.param_types.len;
+        if (n != 2 and n != 3) return expected;
+        // A null type is `anytype`.
+        if ((info.param_types[n - 2] orelse *Job) != *Job or (info.param_types[n - 1] orelse Args) != Args) return expected;
+        return null;
+    }
+
     /// `args`' type declares `pub const job: Kind`; serialized with std.json.
     pub fn enqueue(self: *Client, c: anytype, args: anytype, opts: EnqueueOptions) Error!Enqueued {
         const def = comptime kindOf(@TypeOf(args));
@@ -775,6 +791,7 @@ pub const Client = struct {
     pub fn handle(self: *Client, server: anytype, comptime Args: type, opts: root.HandleOptions, comptime handler: anytype) !void {
         _ = opts;
         const def = comptime kindOf(Args);
+        if (comptime handlerProblem(@TypeOf(handler), Args)) |problem| @compileError(problem);
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
         const with_state = Info.param_types.len == 3;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
