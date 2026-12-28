@@ -28,7 +28,7 @@ curl localhost:3000/      # {"hello":"world"}, OpenAPI page at /docs
 Or by hand, in a `zig init` project:
 
 ```sh
-zig fetch --save git+https://github.com/xuckless/anole#v0.7.1
+zig fetch --save git+https://github.com/xuckless/anole#v0.7.2
 ```
 
 ```zig
@@ -135,7 +135,7 @@ Examples run with `zig build run-<name>`: `hello`, `rest`, `websocket`, `grpc`, 
 
 ## Status
 
-Pre-1.0; the latest release is [0.7.1](CHANGELOG.md), and the API may still change. Next: bug fixes and dependency updates in 0.7.2, performance in 0.7.3, then 1.0.0-rc.1; the anole-node and anole-py bindings alongside.
+Pre-1.0; the latest release is [0.7.2](CHANGELOG.md), and the API may still change. Next: performance in 0.7.3, then 1.0.0-rc.1; the anole-node and anole-py bindings alongside.
 
 Anole stands on [zio](https://github.com/lalinsky/zio), [dusty](https://github.com/lalinsky/dusty) (adapted as its HTTP core), nghttp2 (its HTTP/2 rules, translated to Zig), ngtcp2, nghttp3 and BoringSSL. Bugs and ideas: [Issues](https://github.com/xuckless/anole/issues/new/choose); questions: [Discussions](https://github.com/xuckless/anole/discussions); security: [SECURITY.md](SECURITY.md).
 

@@ -3,7 +3,9 @@
 All notable changes to Anole. Before 1.0 there is no API stability promise;
 breaking changes are listed anyway.
 
-## Unreleased
+## 0.7.2 (2026-12-28)
+
+Bug fixes and dependency updates, with three low-severity fixes in bundled libraries. A few Zig APIs and checks changed (see Changed); the C ABI did not.
 
 ### Security
 
