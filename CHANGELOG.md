@@ -21,7 +21,6 @@ breaking changes are listed anyway.
 - **Present but malformed JWT dates and key IDs are refused** instead of skipping their check; an empty `sub` counts as missing. Fractional dates are floored.
 - **Registering a metric name again with another kind, labels or buckets panics at setup** instead of mixing the series.
 - `translate-c` and `arocc`, which generate the C bindings at build time, come from mirrors on GitHub: a build no longer needs codeberg.org.
-- With the new BoringSSL, a TLS server picks the key-exchange group by its own preference order instead of the client's.
 
 ### Fixed
 
