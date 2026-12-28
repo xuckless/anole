@@ -588,7 +588,10 @@ jobs:
         with:
           version: 0.17.0
           cache-key: cli
-      # Std only: no C library is fetched. The five targets include Windows.
+      # Only what these steps need (translate-c, no C library).
+      - name: Fetch dependencies (retried)
+        run: for i in 1 2 3 4 5; do zig build cli-test cli-dist -Dprofile=minimal --fetch=needed && exit 0; sleep $((i * 5)); done; exit 1
+      # The five targets include Windows.
       - name: cli-test and cli-dist
         timeout-minutes: 16
         run: zig build cli-test cli-dist -Dprofile=minimal --test-timeout 120s
