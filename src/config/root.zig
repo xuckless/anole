@@ -112,7 +112,10 @@ pub fn loadSources(gpa: Allocator, config: anytype, options: SourceOptions) Erro
         },
         .os_env => {
             has_env_source = true;
-            const environ = options.environ orelse @panic("anole.config: the .osEnv() source needs SourceOptions.environ");
+            const environ = options.environ orelse {
+                try diag.add(.{ .kind = .invalid, .detail = "the .osEnv() source needs SourceOptions.environ" });
+                return error.InvalidConfig;
+            };
             try env.placeEnviron(&tree, leaves, &env_names, environ);
         },
     };
@@ -471,6 +474,7 @@ test "validate() is called once the fields are valid" {
 test "values from JSON keep their types" {
     const Config = struct {
         ratio: f32,
+        wide: f80 = 0,
         retries: i8,
         enabled: bool,
         ports: []const u16,
@@ -482,6 +486,7 @@ test "values from JSON keep their types" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "config.json", .data =
         \\{
         \\  "ratio": 0.25,
+        \\  "wide": 1.5,
         \\  "retries": -3,
         \\  "enabled": true,
         \\  "ports": [80, 443],
@@ -494,6 +499,7 @@ test "values from JSON keep their types" {
     defer free(testing.allocator, config);
 
     try testing.expectEqual(0.25, config.ratio);
+    try testing.expectEqual(1.5, config.wide);
     try testing.expectEqual(-3, config.retries);
     try testing.expect(config.enabled);
     try testing.expectEqualSlices(u16, &.{ 80, 443 }, config.ports);
@@ -835,6 +841,7 @@ test "values of the wrong JSON type are invalid" {
         db: struct { host: []const u8 = "localhost" },
         hosts: []const []const u8,
         name: []const u8,
+        ratio: f32,
     };
 
     var tmp = testing.tmpDir(.{});
@@ -845,17 +852,19 @@ test "values of the wrong JSON type are invalid" {
         \\  "debug": 1,
         \\  "db": "localhost",
         \\  "hosts": 5,
-        \\  "name": ["anole"]
+        \\  "name": ["anole"],
+        \\  "ratio": 1e300
         \\}
     });
 
     try expectProblems(Config, .{ .io = testing.io, .dir = tmp.dir, .sources = &.{.json("config.json")} },
-        \\5 configuration problems:
+        \\6 configuration problems:
         \\  config.json:2: port: invalid (expected an integer 0..65535)
         \\  config.json:3: debug: invalid (expected true or false)
         \\  config.json:4: db: invalid (expected a section with fields)
         \\  config.json:5: hosts: invalid (expected a list)
         \\  config.json:6: name: invalid (expected a string)
+        \\  config.json:7: ratio: invalid (expected a number)
     );
 }
 

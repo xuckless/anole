@@ -506,7 +506,10 @@ pub const Client = struct {
         while (self.runningTotal() > 0) {
             const left = std.Io.Clock.Timestamp.now(self.io, deadline.clock).durationTo(deadline);
             if (left.raw.nanoseconds <= 0) break;
-            self.io.sleep(.fromMilliseconds(10), .awake) catch break;
+            self.io.sleep(.fromMilliseconds(10), .awake) catch |err| {
+                if (err == error.Canceled) self.io.recancel();
+                break;
+            };
         }
         if (self.runningTotal() > 0) {
             self.held_mutex.lockUncancelable(self.io);
@@ -519,11 +522,17 @@ pub const Client = struct {
             while (self.runningTotal() > 0) {
                 const grace_left = std.Io.Clock.Timestamp.now(self.io, .awake).durationTo(.{ .raw = .{ .nanoseconds = self.drain_gives_up_ns.load(.acquire) }, .clock = .awake });
                 if (grace_left.raw.nanoseconds <= 0) break;
-                self.io.sleep(.fromMilliseconds(10), .awake) catch break;
+                self.io.sleep(.fromMilliseconds(10), .awake) catch |err| {
+                    if (err == error.Canceled) self.io.recancel();
+                    break;
+                };
             }
         }
         if (self.is_leader.load(.acquire)) {
-            self.backend.vt.leaderRelease(self.backend.ptr, self.worker_name) catch {};
+            self.backend.vt.leaderRelease(self.backend.ptr, self.worker_name) catch {
+                // The lease expires on its own; say so, or the stall looks like a hang.
+                log.warn("jobs: leader release failed; the lease runs out on its own", .{});
+            };
             self.is_leader.store(false, .release);
         }
     }
@@ -1446,9 +1455,21 @@ pub const Client = struct {
         }
         var ticks: [1000]Time = undefined;
         const zone: cron_mod.Zone = e.zone orelse .utc;
-        const n = e.schedule.between(row.?.last_tick.?, t, &zone, &ticks);
+        var n = e.schedule.between(row.?.last_tick.?, t, &zone, &ticks);
         if (n == 0) return;
-        const latest = ticks[n - 1];
+        var latest = ticks[n - 1];
+        var total = n;
+        if (e.opts.missed != .all) {
+            // `.once`/`.skip` care only about the true latest tick: walk
+            // windows until one comes back unfilled, so >1000 missed ticks
+            // still fire exactly once (not once per window).
+            while (n == ticks.len) {
+                n = e.schedule.between(latest, t, &zone, &ticks);
+                if (n == 0) break;
+                latest = ticks[n - 1];
+                total += n;
+            }
+        }
         switch (e.opts.missed) {
             .skip => {
                 // Only a tick that has just come due runs; older ones are missed.
@@ -1458,7 +1479,7 @@ pub const Client = struct {
                 } else {
                     _ = try be.vt.cronTick(be.ptr, t, e.name, e.spec_text, latest, null);
                 }
-                if (n > 1) log.info("cron {s}: {d} missed ticks skipped (missed = .skip)", .{ e.name, n - 1 });
+                if (total > 1) log.info("cron {s}: {d} missed ticks skipped (missed = .skip)", .{ e.name, total - 1 });
             },
             .once => _ = try self.fire(arena, e, t, latest, report),
             .all => {

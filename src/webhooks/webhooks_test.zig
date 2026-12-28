@@ -24,6 +24,39 @@ test "Client: publish keeps one message per idempotency key" {
     try std.testing.expectEqualStrings(first.message_id, msgs[0].id);
 }
 
+test "webhooks: publishing an id again enqueues only if its enqueue never finished" {
+    const gpa = std.testing.allocator;
+    const jc = try anole.jobs.Client.init(gpa, std.testing.io, .{ .store = .memory });
+    defer jc.deinit();
+    const c = try wh.Client.init(gpa, std.testing.io, .{ .jobs = jc, .allow_private_addresses = true, .require_https = false });
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var cx: anole.db.Ctx = .{ .io = std.testing.io, .arena = arena.allocator() };
+    _ = try c.createEndpoint(&cx, .{ .owner = "acme", .url = "http://localhost:9/hook" });
+    // `mark` is what the stored message says of its enqueue.
+    const rows = [_]struct { id: []const u8, mark: []const u8, deliveries: u32 }{
+        .{ .id = "msg_old", .mark = "", .deliveries = 0 }, // stored before the mark existed
+        .{ .id = "msg_cut", .mark = ",\"enqueued\":false", .deliveries = 1 },
+        .{ .id = "msg_done", .mark = ",\"enqueued\":true", .deliveries = 0 },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("{s}\n", .{row.id});
+        const rec = try std.fmt.allocPrint(cx.arena, "{{\"id\":\"{s}\",\"owner\":\"acme\",\"type\":\"t\",\"body\":\"{{}}\"{s}}}", .{ row.id, row.mark });
+        _ = try c.store.msgPut(&cx, row.id, "acme", row.id, 0, rec);
+        for ([_]u32{ row.deliveries, 0 }) |want| {
+            const p = try c.publish(&cx, .{ .owner = "acme", .type = "t", .id = row.id }, .{});
+            try std.testing.expectEqual(want, p.deliveries);
+        }
+    }
+    // A finished publish stays finished, also for an endpoint made since.
+    const first = try c.publish(&cx, .{ .owner = "acme", .type = "t", .id = "msg_new" }, .{});
+    try std.testing.expectEqual(@as(u32, 1), first.deliveries);
+    _ = try c.createEndpoint(&cx, .{ .owner = "acme", .url = "http://localhost:9/other" });
+    const again = try c.publish(&cx, .{ .owner = "acme", .type = "t", .id = "msg_new" }, .{});
+    try std.testing.expectEqual(@as(u32, 0), again.deliveries);
+}
+
 test "webhooks: createEndpoint gives a whsec_ secret and an ep_ id, refuses a non-http URL, and rotateSecret changes the secret" {
     const gpa = std.testing.allocator;
     const jc = try anole.jobs.Client.init(gpa, std.testing.io, .{ .store = .memory });

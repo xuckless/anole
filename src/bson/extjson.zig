@@ -261,6 +261,7 @@ pub fn writeIsoDate(w: *Writer, ms: i64) Writer.Error!void {
 const Civil = struct { year: i64, month: u8, day: u8 };
 
 // Howard Hinnant's days_from_civil and civil_from_days, proleptic Gregorian.
+// Twin of `anole.civil`'s copy: the bson module cannot import it.
 fn civilFromDays(days: i64) Civil {
     const z = days + 719468;
     const era = @divFloor(z, 146097);

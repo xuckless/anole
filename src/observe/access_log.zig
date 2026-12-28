@@ -138,10 +138,10 @@ pub fn formatLine(arena: std.mem.Allocator, opts: LineOptions, req: *const dusty
             // The record's own members after its head: what the request was.
             var frag: std.Io.Writer.Allocating = .init(arena);
             const fw = &frag.writer;
-            try fw.print(",\"method\":\"{s}\",\"path\":{f}", .{ method, std.json.fmt(path, .{}) });
+            try fw.print(",\"method\":{f},\"path\":{f}", .{ std.json.fmt(method, .{}), std.json.fmt(path, .{}) });
             if (req.route) |r| try fw.print(",\"route\":{f}", .{std.json.fmt(r.path, .{})});
-            try fw.print(",\"status\":{d},\"duration_us\":{d},\"client\":\"{s}\"", .{ status, micros, addr });
-            if (err) |e| try fw.print(",\"error\":\"{t}\"", .{e});
+            try fw.print(",\"status\":{d},\"duration_us\":{d},\"client\":{f}", .{ status, micros, std.json.fmt(addr, .{}) });
+            if (err) |e| try fw.print(",\"error\":{f}", .{std.json.fmt(@errorName(e), .{})});
             const message = try std.fmt.allocPrint(arena, "{s} {s} {d}", .{ method, path, status });
             const ctx: anole_log.Context = .{ .request_id = req.id, .trace_id = req.trace_id, .span_id = req.span_id };
             // Room for the head, with every string escaped at its worst.

@@ -44,3 +44,5 @@ __pycache__/
 SECURITY_REVIEW.md
 PERFORMANCE_AUDIT.md
 TESTING.md
+
+hot-path-bugs.md

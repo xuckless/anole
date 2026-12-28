@@ -315,9 +315,11 @@ pub const RelyingParty = struct {
             .string => |s| std.mem.eql(u8, s, "true"),
             else => false,
         } else false;
+        const subject = v.string("sub") orelse return error.NoSubject;
+        if (subject.len == 0) return error.NoSubject;
         return .{
             .issuer = v.string("iss") orelse self.provider.issuer,
-            .subject = v.string("sub") orelse return error.NoSubject,
+            .subject = subject,
             .email = v.string("email"),
             .email_verified = verified_email,
             .name = v.string("name"),

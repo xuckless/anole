@@ -72,13 +72,11 @@ pub const webhooks: Messages = .{
     .unsupported = "the configuration has no \"webhooks\" (it needs \"jobs\"), or -Dwebhooks is off",
     .gone = "the transaction it named is over",
 };
-/// Gone is bare and uncounted: kept as it was (S3 changes no behaviour);
-/// docs/c-abi.md says every GONE counts, so this is an open inconsistency.
 pub const s3: Messages = .{
     .invalid = "invalid argument (a key of 0 or over 1024 bytes, an option this call does not take, a consumer of another server or other than the request's, or a request handle of another kind)",
     .state = state_a,
     .unsupported = null,
-    .gone = null,
+    .gone = "the request or transfer it served is over",
 };
 pub const smtp: Messages = .{
     .invalid = "invalid argument (a flag, a size, or a consumer of another server or other than the request's)",
@@ -155,14 +153,14 @@ test "failure: webhooks" {
     });
 }
 
-test "failure: s3 (Gone bare and uncounted)" {
+test "failure: s3" {
     try expectArea(s3, &.{
         .{ .err = error.Invalid, .code = abi.E_INVALID, .text = "invalid argument (a key of 0 or over 1024 bytes, an option this call does not take, a consumer of another server or other than the request's, or a request handle of another kind)" },
         .{ .err = error.State, .code = abi.E_STATE, .text = "the server is not open, or no executor feeds this consumer" },
         .{ .err = error.Again, .code = abi.E_AGAIN, .text = null },
         .{ .err = error.OutOfMemory, .code = abi.E_NOMEM, .text = null },
         .{ .err = error.Unsupported, .code = abi.E_UNSUPPORTED, .text = null },
-        .{ .err = error.Gone, .code = abi.E_GONE, .text = null },
+        .{ .err = error.Gone, .code = abi.E_GONE, .text = "the request or transfer it served is over" },
     });
 }
 

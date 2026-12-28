@@ -217,6 +217,13 @@ pub fn spawn(gpa: std.mem.Allocator, io: std.Io, process: std.process.Init.Minim
 
     var pipe: [2]Fd = undefined;
     if (c.pipe(&pipe) != 0) return error.PipeFailed;
+    // Every failure path below (env building allocates) must not leak the
+    // ready pipe; the explicit closes on error returns reset to -1 first
+    // where they already ran.
+    defer {
+        if (pipe[0] >= 0) _ = c.close(pipe[0]);
+        if (pipe[1] >= 0) _ = c.close(pipe[1]);
+    }
     _ = c.fcntl(pipe[0], c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
     _ = c.fcntl(pipe[1], c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
     const ready_target: Fd = @intCast(3 + listeners.len);
@@ -225,17 +232,14 @@ pub fn spawn(gpa: std.mem.Allocator, io: std.Io, process: std.process.Init.Minim
     var secret_pipe: [2]Fd = .{ -1, -1 };
     if (h3_secret) |secret| {
         if (c.pipe(&secret_pipe) != 0) {
-            _ = c.close(pipe[0]);
-            _ = c.close(pipe[1]);
-            return error.PipeFailed;
+            return error.PipeFailed; // the pipe defer closes the ready pipe
         }
         for (secret_pipe) |fd| _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
         const written = c.write(secret_pipe[1], secret, secret.len);
         _ = c.close(secret_pipe[1]);
         if (written != secret.len) {
             _ = c.close(secret_pipe[0]);
-            _ = c.close(pipe[0]);
-            _ = c.close(pipe[1]);
+            secret_pipe[0] = -1;
             return error.PipeFailed;
         }
     }
@@ -278,9 +282,7 @@ pub fn spawn(gpa: std.mem.Allocator, io: std.Io, process: std.process.Init.Minim
 
     const pid = c.fork();
     if (pid < 0) {
-        _ = c.close(pipe[0]);
-        _ = c.close(pipe[1]);
-        return error.ForkFailed;
+        return error.ForkFailed; // the pipe defer closes the ready pipe
     }
     if (pid == 0) {
         // The child: move everything high first so the dup2s below cannot
@@ -310,7 +312,10 @@ pub fn spawn(gpa: std.mem.Allocator, io: std.Io, process: std.process.Init.Minim
         c._exit(127);
     }
     _ = c.close(pipe[1]);
-    return .{ .pid = pid, .ready_fd = pipe[0] };
+    pipe[1] = -1;
+    const ready_fd = pipe[0];
+    pipe[0] = -1; // the caller owns ready_fd now; the defer must not close it
+    return .{ .pid = pid, .ready_fd = ready_fd };
 }
 
 test "Inherited.find: by name, else by position" {

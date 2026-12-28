@@ -33,15 +33,23 @@ pub const Settings = struct {
 
 pub const HostPort = struct { host: []const u8, port: u16 };
 
-/// Parses "host:port", "[::1]:9092" or a bare host (port 9092).
+/// Parses "host:port", "[::1]:9092" or a bare host (port 9092). A malformed
+/// port or bracket keeps the whole text as the host, so connecting fails
+/// loudly instead of silently dialling the default port.
 pub fn parseHostPort(text: []const u8) HostPort {
     if (std.mem.startsWith(u8, text, "[")) {
         const close = std.mem.indexOfScalar(u8, text, ']') orelse return .{ .host = text, .port = 9092 };
-        const port = if (close + 2 <= text.len) std.fmt.parseInt(u16, text[close + 2 ..], 10) catch 9092 else 9092;
+        if (close + 1 == text.len) return .{ .host = text[1..close], .port = 9092 };
+        if (text[close + 1] != ':') return .{ .host = text, .port = 9092 };
+        const port = std.fmt.parseInt(u16, text[close + 2 ..], 10) catch return .{ .host = text, .port = 9092 };
+        if (port == 0) return .{ .host = text, .port = 9092 };
         return .{ .host = text[1..close], .port = port };
     }
     const colon = std.mem.lastIndexOfScalar(u8, text, ':') orelse return .{ .host = text, .port = 9092 };
-    return .{ .host = text[0..colon], .port = std.fmt.parseInt(u16, text[colon + 1 ..], 10) catch 9092 };
+    if (colon == 0) return .{ .host = text, .port = 9092 };
+    const port = std.fmt.parseInt(u16, text[colon + 1 ..], 10) catch return .{ .host = text, .port = 9092 };
+    if (port == 0) return .{ .host = text, .port = 9092 };
+    return .{ .host = text[0..colon], .port = port };
 }
 
 const max_response = 256 * 1024 * 1024;
@@ -541,4 +549,7 @@ test "kafka: host:port parsing takes bracketed IPv6 and defaults the port to 909
     try std.testing.expectEqualStrings("::1", b.host);
     try std.testing.expectEqual(@as(u16, 9094), b.port);
     try std.testing.expectEqual(@as(u16, 9092), parseHostPort("localhost").port);
+    const c = parseHostPort("[::1]");
+    try std.testing.expectEqualStrings("::1", c.host);
+    try std.testing.expectEqual(@as(u16, 9092), c.port);
 }

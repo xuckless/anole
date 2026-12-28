@@ -108,13 +108,16 @@ pub fn Exchange(comptime Ctx: type) type {
             }
             req._applyEntityHeaders();
             if (core.config.request.max_content_length) |max| {
-                if (req.content_length) |len| if (len > max) {
+                // The actual body counts too: a caller-supplied Content-Length
+                // smaller than the body must not slip past the gate.
+                const len = @max(req.content_length orelse 0, spec.body.len);
+                if (len > max) {
                     res.status = .payload_too_large;
                     res.content_type = .text;
                     res.body = "413 Content Too Large\n";
                     try res.write();
                     return .answered;
-                };
+                }
             }
             if (spec.client != null) core.applyForwardedFrom(req, req.remote_address);
             return .ready;

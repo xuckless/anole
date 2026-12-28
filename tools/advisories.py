@@ -55,8 +55,11 @@ def fetch(url, body=None):
 
 
 def version(text):
-    parts = re.findall(r"\d+", text.strip().lstrip("vV"))
-    return tuple(int(p) for p in parts[:4]) or None
+    parts = [int(p) for p in re.findall(r"\d+", text.strip().lstrip("vV"))[:4]]
+    if not parts:
+        return None
+    parts += [0] * (4 - len(parts))  # pad: (1, 26) must equal (1, 26, 0)
+    return tuple(parts)
 
 
 def in_range(v, spec):

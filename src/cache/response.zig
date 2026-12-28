@@ -275,9 +275,22 @@ pub const ResponseCache = struct {
         if (!kept(res.status) or res.trailers != null) return;
         const body_len = res.memoryBodyLen() orelse return;
         if (res.headers.get("Set-Cookie") != null) return;
-        const ttl = lifetime(res.headers.get("Cache-Control"), self.options.ttl) orelse return;
-        const vary = res.headers.get("Vary");
-        if (vary) |v| if (std.mem.indexOfScalar(u8, v, '*') != null) return;
+        // Every Cache-Control/Vary header counts, not just the first: a
+        // second `private` or a second Vary must not be ignored.
+        var cc: std.ArrayList(u8) = .empty;
+        var vary_list: std.ArrayList(u8) = .empty;
+        for (res.headers.keys[0..res.headers.len], res.headers.values[0..res.headers.len]) |name, value| {
+            if (std.ascii.eqlIgnoreCase(name, "Cache-Control")) {
+                if (cc.items.len > 0) try cc.append(req.arena, ',');
+                try cc.appendSlice(req.arena, value);
+            } else if (std.ascii.eqlIgnoreCase(name, "Vary")) {
+                if (std.mem.indexOfScalar(u8, value, '*') != null) return;
+                if (vary_list.items.len > 0) try vary_list.append(req.arena, ',');
+                try vary_list.appendSlice(req.arena, value);
+            }
+        }
+        const ttl = lifetime(if (cc.items.len > 0) cc.items else null, self.options.ttl) orelse return;
+        const vary: ?[]const u8 = if (vary_list.items.len > 0) vary_list.items else null;
 
         // The headers the route set, less those that describe this one
         // exchange rather than the response.

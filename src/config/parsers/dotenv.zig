@@ -49,14 +49,16 @@ pub fn parse(arena: Allocator, text: []const u8, file: []const u8, diag: *Diagno
         }
 
         const key_origin: Origin = .{ .file = file, .line = entry_line, .env_key = key };
-        var value_text = std.mem.trimStart(u8, line[eq + 1 ..], " \t");
+        const rest = line[eq + 1 ..];
+        var value_text = std.mem.trimStart(u8, rest, " \t");
+        const had_leading_ws = rest.len > value_text.len;
         // A double-quoted value may span lines (a PEM key): hand parseValue everything up to the end of the text.
         if (value_text.len > 0 and value_text[0] == '"') {
             const offset_in_line = @intFromPtr(value_text.ptr) - @intFromPtr(text.ptr);
             value_text = text[offset_in_line..];
         }
         var consumed: usize = 0;
-        const value = parseValue(arena, value_text, &consumed) catch |err| switch (err) {
+        const value = parseValue(arena, value_text, had_leading_ws, &consumed) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.UnterminatedQuote => {
                 try diag.add(.{ .kind = .syntax, .origin = key_origin, .detail = "unterminated quote" });
@@ -97,7 +99,7 @@ fn isValidKey(key: []const u8) bool {
 
 /// `consumed` gets how many bytes of `raw` the value used (for a double-quoted
 /// value, up to and including the closing quote).
-fn parseValue(arena: Allocator, raw: []const u8, consumed: *usize) error{ OutOfMemory, UnterminatedQuote }![]const u8 {
+fn parseValue(arena: Allocator, raw: []const u8, had_leading_ws: bool, consumed: *usize) error{ OutOfMemory, UnterminatedQuote }![]const u8 {
     consumed.* = raw.len;
     if (raw.len == 0) return raw;
     switch (raw[0]) {
@@ -133,7 +135,9 @@ fn parseValue(arena: Allocator, raw: []const u8, consumed: *usize) error{ OutOfM
         else => {
             var end = raw.len;
             for (raw, 0..) |c, i| {
-                if (c == '#' and i > 0 and (raw[i - 1] == ' ' or raw[i - 1] == '\t')) {
+                // `KEY= #comment`: the space was trimmed before we got here,
+                // so a leading '#' counts as a comment only when it preceded.
+                if (c == '#' and ((i > 0 and (raw[i - 1] == ' ' or raw[i - 1] == '\t')) or (i == 0 and had_leading_ws))) {
                     end = i;
                     break;
                 }

@@ -54,12 +54,15 @@ pub fn isSensitiveName(comptime name: []const u8) bool {
     return false;
 }
 
-/// `segment` without a final 's' or 'S' (and the '_' or '-' after it), so
-/// a plural is matched as its singular.
+/// `segment` without trailing digits, separators, or a final 's'/'S', so
+/// `password1`, `api_keys2` and `passwords` are matched as their singular.
 fn withoutPlural(segment: []const u8) []const u8 {
     var end = segment.len;
     while (end > 0 and isSeparator(segment[end - 1])) end -= 1;
+    while (end > 0 and std.ascii.isDigit(segment[end - 1])) end -= 1;
+    while (end > 0 and isSeparator(segment[end - 1])) end -= 1;
     if (end > 0 and std.ascii.toLower(segment[end - 1]) == 's') end -= 1;
+    while (end > 0 and isSeparator(segment[end - 1])) end -= 1;
     return segment[0..end];
 }
 
