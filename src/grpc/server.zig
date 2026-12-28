@@ -784,7 +784,7 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
             if (call.status_message.len > 0) try call.res.trailer("grpc-message", try percentEncode(call.arena, call.status_message));
             for (call.impl.trailers.items) |t| try call.res.trailer(t.key, t.value);
             // Nothing written: the status goes out with an empty body.
-            endBody(call);
+            try endBody(call);
         },
         .grpc_web, .grpc_web_text => {
             // The trailers are a last frame, flagged 0x80, of HTTP/1-style
@@ -794,7 +794,7 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
             if (call.status_message.len > 0) try block.print(call.arena, "grpc-message:{s}\r\n", .{try percentEncode(call.arena, call.status_message)});
             for (call.impl.trailers.items) |t| try block.print(call.arena, "{s}:{s}\r\n", .{ t.key, t.value });
             try writeFrame(call, 0x80, block.items);
-            endBody(call);
+            try endBody(call);
         },
         .connect_stream => {
             var json: std.ArrayList(u8) = .empty;
@@ -814,7 +814,7 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
             try json.appendSlice(call.arena, "}");
             // End-of-stream message: flag 0x02, never compressed.
             try writeFrame(call, 0x02, json.items);
-            endBody(call);
+            try endBody(call);
         },
         .connect => {
             for (call.impl.trailers.items) |t| {
@@ -824,7 +824,7 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
                 call.res.body = call.impl.unary_response orelse "";
             } else {
                 call.res.status = connectHttpStatus(call.status);
-                call.res.header("content-type", "application/json") catch {};
+                call.res.header("content-type", "application/json") catch |err| return cutShort(call, err);
                 call.res.body = try std.fmt.allocPrint(call.arena, "{{\"code\":\"{s}\",\"message\":{f}}}", .{ connectCode(call.status), std.json.fmt(call.status_message, .{}) });
             }
         },
@@ -842,7 +842,7 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
                 }
                 for (call.impl.trailers.items) |t| try call.res.trailer(t.key, t.value);
                 try writeBytes(call, "]");
-                endBody(call);
+                try endBody(call);
             } else {
                 // Nothing has gone out (an error ends a stream collected in
                 // a `.collect` sink as any other call: its elements are dropped).
@@ -862,11 +862,21 @@ pub fn finish(call: *Call, result: anyerror!void) !void {
     }
 }
 
+/// The status could not be written as it had to be: the response is cut
+/// short, so it cannot pass for a finished one. Nothing to do when the
+/// peer is gone.
+fn cutShort(call: *Call, err: anyerror) error{ResponseAborted}!void {
+    if (call.res.peerGone()) return;
+    const path = call.req.url[0 .. std.mem.indexOfScalar(u8, call.req.url, '?') orelse call.req.url.len];
+    log.warn("{s}: response cut short: {t}", .{ path, err });
+    return call.res.abort();
+}
+
 /// Ends the response body: the stream, or the collected body (an empty
 /// one when nothing was written).
-fn endBody(call: *Call) void {
+fn endBody(call: *Call) error{ResponseAborted}!void {
     switch (call.impl.sink) {
-        .stream => |*o| o.end() catch {},
+        .stream => |*o| o.end() catch |err| return cutShort(call, err),
         .collect => |b| call.res.body = b.items,
         .unset, .armed => call.res.body = "",
     }
@@ -1700,4 +1710,59 @@ test "grpc: writePayload and writeStreamed per protocol and sink" {
     var one: std.ArrayList(u8) = .fromOwnedSlice(&x);
     for ([_]struct { Call.Sink, bool }{ .{ .unset, false }, .{ .{ .armed = &.{} }, false }, .{ .{ .collect = &empty }, false }, .{ .{ .collect = &one }, true } }) |c|
         try std.testing.expectEqual(c[1], c[0].started());
+}
+
+test "grpc: finish resets the response when its end or its content-type cannot be written" {
+    // A stream whose end fails.
+    const Broken = struct {
+        var buf: [256]u8 = undefined;
+        var out: std.Io.Writer = undefined;
+        fn head(_: *anyopaque, _: dusty.Status, _: *const dusty.Headers, _: ?usize) std.Io.Writer.Error!void {}
+        fn interim(_: *anyopaque, _: dusty.Status) std.Io.Writer.Error!void {}
+        fn body(_: *anyopaque) *std.Io.Writer {
+            return &out;
+        }
+        fn end(_: *anyopaque, _: ?*const dusty.Headers) std.Io.Writer.Error!void {
+            return error.WriteFailed;
+        }
+        fn writeError(_: *anyopaque) ?dusty.Response.SendError {
+            return null;
+        }
+        fn peerGone(_: *anyopaque) bool {
+            return false;
+        }
+        const vtable: dusty.Sink.VTable = .{ .head = head, .interim = interim, .body = body, .end = end, .writeError = writeError, .peerGone = peerGone };
+    };
+    // The warnings are expected.
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
+    for ([_]struct { name: []const u8, protocol: Protocol, max_headers: usize = 32, streamed: bool = true }{
+        .{ .name = "grpc end", .protocol = .grpc },
+        .{ .name = "grpc_web end", .protocol = .grpc_web },
+        .{ .name = "connect_stream end", .protocol = .connect_stream },
+        .{ .name = "http_json array end", .protocol = .http_json },
+        .{ .name = "connect error content-type", .protocol = .connect, .max_headers = 0, .streamed = false },
+    }) |row| {
+        errdefer std.debug.print("row: {s}\n", .{row.name});
+        var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        Broken.out = .fixed(&Broken.buf);
+        var res = try dusty.Response._initSink(arena, std.testing.io, .{ .ptr = undefined, .vtable = &Broken.vtable }, row.max_headers);
+        defer res.deinit();
+        var req: dusty.Request = undefined;
+        req.url = "/t";
+        req.id = "";
+        var stream_buf: [16]u8 = undefined;
+        var call: Call = .{ .req = &req, .res = &res, .arena = arena, .io = std.testing.io, .ctx = null, .impl = .{
+            .max_message_size = 0,
+            .protocol = row.protocol,
+            .delivery = deliveries.get(row.protocol),
+            .response_compression = .identity,
+            .sink = if (row.streamed) .{ .stream = try res.stream(&stream_buf) } else .unset,
+        } };
+        const result: anyerror!void = if (row.streamed) {} else error.MessageTooLarge;
+        try std.testing.expectError(error.ResponseAborted, finish(&call, result));
+    }
 }
