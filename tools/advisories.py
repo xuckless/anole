@@ -118,7 +118,7 @@ def main():
     if not re.search(pattern, zon):
         stale.append("sqlite")
     else:
-        cves = fetch(f"https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:sqlite:sqlite:{pinned}").get("vulnerabilities", [])
+        cves = fetch(f"https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:a:sqlite:sqlite:{pinned}:*:*:*:*:*:*:*").get("vulnerabilities", [])
         hits = [x["cve"]["id"] for x in cves if x["cve"]["id"] not in NVD_IGNORE]
         print(f"sqlite {pinned}: NVD " + ("AFFECTED" if hits else f"none apply ({len(cves)} matched, ignored: {', '.join(NVD_IGNORE)})"))
         for h in hits:
