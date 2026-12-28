@@ -105,9 +105,7 @@ fn decodeStructIn(comptime T: type, comptime base: ?T, comptime ov: anytype, com
 /// out-of-range JSON number is an `invalid` problem, never a panic).
 fn narrowFloat(comptime T: type, wide: f128) ?T {
     if (!std.math.isFinite(wide)) return null;
-    const U = switch (@bitSizeOf(T)) { 16 => u16, 32 => u32, 64 => u64, 128 => u128, else => @compileError("narrowFloat: unsupported float width") };
-    const max_finite: T = @bitCast(@as(U, std.math.maxInt(U) - 1));
-    const hi: f128 = max_finite;
+    const hi: f128 = std.math.floatMax(T);
     if (wide > hi or wide < -hi) return null;
     return @floatCast(wide);
 }
