@@ -454,33 +454,16 @@ jobs:
         with:
           version: 0.17.0
           cache-key: quic-interop
-      # The runner's traces go through pyshark, which calls
-      # asyncio.get_event_loop() and fails on Python 3.14 (the image's
-      # python3 since 2026-11): pin the interpreter its venv is made from.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
       # Zig fetches git and tarball dependencies itself on a cold cache;
       # the runners' network fails now and then (NameServerFailure,
       # HttpConnectionClosing), so the fetch is retried before building.
       - name: Fetch dependencies (retried)
         run: for i in 1 2 3 4 5; do zig build --fetch=all && exit 0; sleep $((i * 5)); done; exit 1
-      # The runner reads its traces with pyshark and wants tshark 4.5.0 or
-      # newer: the Wireshark nightly PPA (its own CI's source), else the
-      # packages of the last good install kept in the cache (a weekly key),
-      # else no tshark: the interop steps are skipped with a warning (#54).
-      - name: tshark packages of the last good install
-        id: tshark-week
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6 (v6.1.0)
-        with:
-          path: ~/tshark-debs
-          key: tshark-debs-${{ runner.os }}-${{ steps.tshark-week.outputs.week }}
-          restore-keys: tshark-debs-${{ runner.os }}-
-      - name: Install tshark
+      # With no tshark the interop steps are skipped with a warning (#54).
+      - name: Python 3.13 and tshark
         id: tshark
-        timeout-minutes: 10
-        run: tests/interop/install-tshark.sh ~/tshark-debs
+        timeout-minutes: 12
+        uses: ./.github/actions/interop-tools
       - name: tests/interop/run.sh
         if: steps.tshark.outputs.available == 'true'
         # The full suite takes about 17 minutes on a hosted runner (2026-11-22).
@@ -512,33 +495,16 @@ jobs:
         with:
           version: 0.17.0
           cache-key: webtransport-interop
-      # The runner's traces go through pyshark, which calls
-      # asyncio.get_event_loop() and fails on Python 3.14 (the image's
-      # python3 since 2026-11): pin the interpreter its venv is made from.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
       # Zig fetches git and tarball dependencies itself on a cold cache;
       # the runners' network fails now and then (NameServerFailure,
       # HttpConnectionClosing), so the fetch is retried before building.
       - name: Fetch dependencies (retried)
         run: for i in 1 2 3 4 5; do zig build --fetch=all && exit 0; sleep $((i * 5)); done; exit 1
-      # The runner reads its traces with pyshark and wants tshark 4.5.0 or
-      # newer: the Wireshark nightly PPA (its own CI's source), else the
-      # packages of the last good install kept in the cache (a weekly key),
-      # else no tshark: the interop steps are skipped with a warning (#54).
-      - name: tshark packages of the last good install
-        id: tshark-week
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6 (v6.1.0)
-        with:
-          path: ~/tshark-debs
-          key: tshark-debs-${{ runner.os }}-${{ steps.tshark-week.outputs.week }}
-          restore-keys: tshark-debs-${{ runner.os }}-
-      - name: Install tshark
+      # With no tshark the interop steps are skipped with a warning (#54).
+      - name: Python 3.13 and tshark
         id: tshark
-        timeout-minutes: 10
-        run: tests/interop/install-tshark.sh ~/tshark-debs
+        timeout-minutes: 12
+        uses: ./.github/actions/interop-tools
       - name: tests/interop/webtransport/run.sh flupke-webtransport
         if: steps.tshark.outputs.available == 'true'
         timeout-minutes: 21
@@ -622,7 +588,10 @@ jobs:
         with:
           version: 0.17.0
           cache-key: cli
-      # Std only: no C library is fetched. The five targets include Windows.
+      # Only what these steps need (translate-c, no C library).
+      - name: Fetch dependencies (retried)
+        run: for i in 1 2 3 4 5; do zig build cli-test cli-dist -Dprofile=minimal --fetch=needed && exit 0; sleep $((i * 5)); done; exit 1
+      # The five targets include Windows.
       - name: cli-test and cli-dist
         timeout-minutes: 16
         run: zig build cli-test cli-dist -Dprofile=minimal --test-timeout 120s
@@ -777,18 +746,17 @@ jobs:
           version: 0.17.0
           cache-key: s3
       - uses: ./.github/actions/install-gdb
-      # Zig fetches git dependencies itself on a cold cache, and its DNS
-      # lookups fail now and then on the runners (NameServerFailure).
+      # A cold cache fetches from the network, where the runners' DNS fails
+      # now and then (NameServerFailure).
       - name: Fetch dependencies (retried)
         run: for i in 1 2 3 4 5; do zig build --fetch=all && exit 0; sleep $((i * 5)); done; exit 1
-      # The fake server tests (no Docker: "s3: ..." and "capi s3: ..."), then the same
-      # suite plus the live tests against a throwaway MinIO (the image is
-      # pinned by digest in the script), once over HTTP and once over TLS.
+      # The fake server tests ("s3: ...", "capi s3: ...") and the live ones,
+      # against the MinIO the script starts: HTTP, then TLS.
       - name: Tests against a live server
         timeout-minutes: 35
-        run: tests/s3/run.sh --test-timeout 120s
         env:
           ANOLE_KEEP_CONTAINERS: "1"
+        run: tests/s3/run.sh --test-timeout 120s
       - name: Container logs and states
         if: failure()
         uses: ./.github/actions/docker-logs

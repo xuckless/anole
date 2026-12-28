@@ -42,6 +42,7 @@ const WebSocket = @import("websocket.zig").WebSocket;
 const placement = @import("placement.zig");
 
 const ResponseParser = @import("parser.zig").ResponseParser;
+const isHost = @import("target.zig").isHost;
 const ParsedResponse = @import("parser.zig").ParsedResponse;
 const ResponseBodyReader = @import("parser.zig").ResponseBodyReader;
 const BodySource = @import("parser.zig").BodySource;
@@ -2876,10 +2877,14 @@ fn writeRequest(writer: *std.Io.Writer, opts: WriteRequestOptions) !void {
     // "http://foo%0d%0aX-Evil:1/" would otherwise inject a header).
     try http.validateHeaderValue(opts.host);
 
-    // Request line - path with query
+    // Request line - path with query, or for CONNECT host:port (RFC 9112 3.2.3)
     try checkRequestTarget(opts.uri);
     const path = uriPath(opts.uri);
-    if (opts.uri.query) |query| {
+    if (opts.method == .connect) {
+        // The host is decoded, so it can hold what no authority may.
+        if (!isHost(opts.host)) return error.InvalidUrl;
+        try writer.print("CONNECT {s}:{d} HTTP/1.1\r\n", .{ opts.host, opts.port });
+    } else if (opts.uri.query) |query| {
         try writer.print("{s} {s}?{s} HTTP/1.1\r\n", .{ opts.method.name(), path, query.percent_encoded });
     } else {
         try writer.print("{s} {s} HTTP/1.1\r\n", .{ opts.method.name(), path });
@@ -3090,6 +3095,7 @@ fn parseResponseHeaders(reader: *std.Io.Reader, parser: *ResponseParser) !void {
         reader.end = rest.len;
         try parser.restart();
     }
+    if (parser.isBodyUndecodable()) return error.UnsupportedTransferEncoding;
     // And, as there, a fill may use every byte it was given room for, so the
     // head can finish inside the reserve without the check above ever
     // firing. The body reader gets what is left, and cannot read into
@@ -3711,6 +3717,40 @@ test "ClientResponse.body: a chunked body takes no hint" {
     _ = try bodyCounts("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", false, 1024, "hello");
 }
 
+test "ClientResponse.body: chunked framing past its limit fails the read" {
+    const ext = &@as([32 * 1024]u8, @splat('x'));
+    _ = try bodyCounts("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;" ++ ext ++ "\r\nx\r\n0\r\n\r\n", false, 1024, error.ChunkFramingTooLarge);
+}
+
+test "parseResponseHeaders: a body under any transfer coding but a lone chunked is refused, and HTTP/1.0 with one is not reused" {
+    const Row = struct { head: []const u8, head_request: bool = false, want: error{UnsupportedTransferEncoding}!enum { kept, closed } };
+    for ([_]Row{
+        .{ .head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\t\r\n", .want = .kept },
+        .{ .head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n", .want = error.UnsupportedTransferEncoding },
+        .{ .head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n", .want = error.UnsupportedTransferEncoding },
+        .{ .head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", .want = error.UnsupportedTransferEncoding },
+        .{ .head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n", .head_request = true, .want = .kept },
+        .{ .head = "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: gzip, chunked\r\n", .want = .kept },
+        .{ .head = "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n", .want = .kept },
+        .{ .head = "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n", .want = .closed },
+    }) |row| {
+        errdefer std.debug.print("head: {s}\n", .{row.head});
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var reader = try fixedMessageReader(arena.allocator(), try std.mem.concat(arena.allocator(), u8, &.{ row.head, "\r\n" }));
+        var parsed: ParsedResponse = .{ .arena = arena.allocator() };
+        var parser: ResponseParser = undefined;
+        try parser.init(&parsed, 64);
+        parser.head_request = row.head_request;
+
+        const got = parseResponseHeaders(&reader, &parser);
+        if (row.want) |want| {
+            try got;
+            try std.testing.expectEqual(want == .kept, parser.shouldKeepAlive());
+        } else |err| try std.testing.expectError(err, got);
+    }
+}
+
 test "ClientResponse.body: a body cut short is IncompleteBody" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -4108,6 +4148,24 @@ test "writeRequest: refuses a path or query with bytes a request target cannot h
         .protocol = .http,
     });
     try std.testing.expect(std.mem.startsWith(u8, writer.buffered(), "GET /caf%C3%A9?q=a%0D%0Ab+c HTTP/1.1\r\n"));
+}
+
+test "writeRequest: a CONNECT request-target is host:port, for a host that can be in one" {
+    const rows = [_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "http://[::1]:8443/ignored?x=1", "[::1]", "CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443\r\n" },
+        // Decoded from a%20HTTP%2F1.1.
+        .{ "http://a%20HTTP%2F1.1:8443/", "a HTTP/1.1", null },
+    };
+    for (rows) |row| {
+        const url, const host, const want = row;
+        var buf: [4096]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        const wrote = writeRequest(&writer, .{ .method = .connect, .uri = try parseUrl(url), .host = host, .port = 8443, .protocol = .http });
+        if (want) |head| {
+            try wrote;
+            try std.testing.expectStringStartsWith(writer.buffered(), head);
+        } else try std.testing.expectError(error.InvalidUrl, wrote);
+    }
 }
 
 test "writeUpgradeRequest: refuses a path or query with bytes a request target cannot hold" {

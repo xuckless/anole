@@ -3,8 +3,8 @@
 #define INCLUDE_LLHTTP_H_
 
 #define LLHTTP_VERSION_MAJOR 9
-#define LLHTTP_VERSION_MINOR 3
-#define LLHTTP_VERSION_PATCH 1
+#define LLHTTP_VERSION_MINOR 5
+#define LLHTTP_VERSION_PATCH 0
 
 #ifndef INCLUDE_LLHTTP_ITSELF_H_
 #define INCLUDE_LLHTTP_ITSELF_H_
@@ -91,7 +91,7 @@ enum llhttp_errno {
   HPE_CB_VERSION_COMPLETE = 33,
   HPE_CB_CHUNK_EXTENSION_NAME_COMPLETE = 34,
   HPE_CB_CHUNK_EXTENSION_VALUE_COMPLETE = 35,
-  HPE_CB_PROTOCOL_COMPLETE = 38
+  HPE_CB_PROTOCOL_COMPLETE = 38,
 };
 typedef enum llhttp_errno llhttp_errno_t;
 
@@ -104,7 +104,7 @@ enum llhttp_flags {
   F_CONTENT_LENGTH = 0x20,
   F_SKIPBODY = 0x40,
   F_TRAILING = 0x80,
-  F_TRANSFER_ENCODING = 0x200
+  F_TRANSFER_ENCODING = 0x200,
 };
 typedef enum llhttp_flags llhttp_flags_t;
 
@@ -118,21 +118,22 @@ enum llhttp_lenient_flags {
   LENIENT_OPTIONAL_LF_AFTER_CR = 0x40,
   LENIENT_OPTIONAL_CRLF_AFTER_CHUNK = 0x80,
   LENIENT_OPTIONAL_CR_BEFORE_LF = 0x100,
-  LENIENT_SPACES_AFTER_CHUNK_SIZE = 0x200
+  LENIENT_SPACES_AFTER_CHUNK_SIZE = 0x200,
+  LENIENT_HEADER_VALUE_RELAXED = 0x400,
 };
 typedef enum llhttp_lenient_flags llhttp_lenient_flags_t;
 
 enum llhttp_type {
   HTTP_BOTH = 0,
   HTTP_REQUEST = 1,
-  HTTP_RESPONSE = 2
+  HTTP_RESPONSE = 2,
 };
 typedef enum llhttp_type llhttp_type_t;
 
 enum llhttp_finish {
   HTTP_FINISH_SAFE = 0,
   HTTP_FINISH_SAFE_WITH_CB = 1,
-  HTTP_FINISH_UNSAFE = 2
+  HTTP_FINISH_UNSAFE = 2,
 };
 typedef enum llhttp_finish llhttp_finish_t;
 
@@ -183,7 +184,7 @@ enum llhttp_method {
   HTTP_REDIRECT = 43,
   HTTP_RECORD = 44,
   HTTP_FLUSH = 45,
-  HTTP_QUERY = 46
+  HTTP_QUERY = 46,
 };
 typedef enum llhttp_method llhttp_method_t;
 
@@ -279,6 +280,7 @@ enum llhttp_status {
   HTTP_STATUS_CONNECTION_TIMEOUT = 522,
   HTTP_STATUS_ORIGIN_IS_UNREACHABLE = 523,
   HTTP_STATUS_TIMEOUT_OCCURED = 524,
+  HTTP_STATUS_TIMEOUT_OCCURRED = 524,
   HTTP_STATUS_SSL_HANDSHAKE_FAILED = 525,
   HTTP_STATUS_INVALID_SSL_CERTIFICATE = 526,
   HTTP_STATUS_RAILGUN_ERROR = 527,
@@ -286,7 +288,7 @@ enum llhttp_status {
   HTTP_STATUS_SITE_IS_FROZEN = 530,
   HTTP_STATUS_IDENTITY_PROVIDER_AUTHENTICATION_ERROR = 561,
   HTTP_STATUS_NETWORK_READ_TIMEOUT = 598,
-  HTTP_STATUS_NETWORK_CONNECT_TIMEOUT = 599
+  HTTP_STATUS_NETWORK_CONNECT_TIMEOUT = 599,
 };
 typedef enum llhttp_status llhttp_status_t;
 
@@ -434,6 +436,7 @@ typedef enum llhttp_status llhttp_status_t;
   XX(45, FLUSH, FLUSH) \
   XX(46, QUERY, QUERY) \
 
+#define HTTP_ALL_METHOD_COUNT 47
 
 #define HTTP_STATUS_MAP(XX) \
   XX(100, CONTINUE, CONTINUE) \
@@ -757,7 +760,9 @@ const char* llhttp_get_error_pos(const llhttp_t* parser);
 LLHTTP_EXPORT
 const char* llhttp_errno_name(llhttp_errno_t err);
 
-/* Returns textual name of HTTP method */
+/* Returns textual name of HTTP method, or NULL if `method` is unknown.
+ * Method ids run from 0 up to HTTP_ALL_METHOD_COUNT-1.
+ */
 LLHTTP_EXPORT
 const char* llhttp_method_name(llhttp_method_t method);
 
@@ -813,7 +818,7 @@ void llhttp_set_lenient_keep_alive(llhttp_t* parser, int enabled);
  *
  * Normally `llhttp` would error when a `Transfer-Encoding` has `chunked` value
  * and another value after it (either in a single header or in multiple
- * headers whose value are internally joined using `, `).
+ * headers whose values are internally joined using `, `).
  * This is mandated by the spec to reliably determine request body size and thus
  * avoid request smuggling.
  * With this flag the extra value will be parsed normally.
@@ -897,6 +902,23 @@ void llhttp_set_lenient_optional_crlf_after_chunk(llhttp_t* parser, int enabled)
  */
 LLHTTP_EXPORT
 void llhttp_set_lenient_spaces_after_chunk_size(llhttp_t* parser, int enabled);
+
+/* Enables/disables relaxed handling of unusual characters in header values.
+ *
+ * RFC 9110 describes NULL, CR and LF as 'dangerous' and says they MUST be
+ * rejected, while other control characters are merely 'invalid' and discouraged,
+ * and are explicitly allowed by other standards (e.g. WHATWG Fetch) and
+ * in surprisingly common use on the web.
+ *
+ * This flag enables these 'invalid but common' characters, aiming to
+ * maximize compatibility without enabling any potentially dangerous scenarios.
+ *
+ * Unlike `llhttp_set_lenient_headers()`, this does NOT enable any other
+ * potentially unsafe behaviors (like accepting whitespace before colons
+ * or after the start line).
+ */
+LLHTTP_EXPORT
+void llhttp_set_lenient_header_value_relaxed(llhttp_t* parser, int enabled);
 
 #ifdef __cplusplus
 }  /* extern "C" */

@@ -1,0 +1,37 @@
+name: Interop runner tools
+description: >-
+  What the QUIC and WebTransport interop runners need on an Ubuntu runner:
+  Python 3.13 and tshark (the Wireshark nightly PPA, else the cached packages
+  of the last good install). The runners' traces go through pyshark, which
+  calls asyncio.get_event_loop() and fails on Python 3.14 (the image's python3
+  since 2026-11), so the interpreter their venv is made from is pinned. With
+  no tshark to be had, `available` is false and a warning says so, or the
+  step fails when `required`. A composite step has no timeout: bound the
+  calling step.
+inputs:
+  required:
+    description: Fail when no tshark can be installed.
+    default: "false"
+outputs:
+  available:
+    description: Whether tshark was installed ("true" or "false").
+    value: ${{ steps.tshark.outputs.available }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+    - name: tshark packages of the last good install
+      id: week
+      shell: bash
+      run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6 (v6.1.0)
+      with:
+        path: ~/tshark-debs
+        key: tshark-debs-${{ runner.os }}-${{ steps.week.outputs.week }}
+        restore-keys: tshark-debs-${{ runner.os }}-
+    - name: Install tshark
+      id: tshark
+      shell: bash
+      run: tests/interop/install-tshark.sh ${{ inputs.required == 'true' && '--required' || '' }} ~/tshark-debs

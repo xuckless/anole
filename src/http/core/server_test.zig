@@ -3297,12 +3297,12 @@ test "Server: on an h2c listener, a first line with no method is an invalid HTTP
     var client_future = try io.concurrent(struct {
         fn run(s: *dusty.Server(void), _io: std.Io) !void {
             try s.waitReady(_io);
-            const cases = [_]struct { []const u8, bool }{
-                .{ "INVALID CONNECTION PREFACE\r\n\r\n", false },
-                .{ "PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n", false },
-                // Still HTTP/1.1 enough for a 400.
-                .{ "GET / HTTP/1.1\r\nBad Header\r\n\r\n", true },
-                .{ "GET / HTTP/9.9\r\nHost: x\r\n\r\n", true },
+            const cases = [_]struct { []const u8, ?[]const u8 }{
+                .{ "INVALID CONNECTION PREFACE\r\n\r\n", null },
+                .{ "PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n", null },
+                // Still HTTP enough for an answer.
+                .{ "GET / HTTP/1.1\r\nBad Header\r\n\r\n", "HTTP/1.1 400 " },
+                .{ "GET / HTTP/9.9\r\nHost: x\r\n\r\n", "HTTP/1.1 505 " },
             };
             for (cases) |c| {
                 const stream = try s.address.ip.connect(_io, .{ .mode = .stream });
@@ -3313,11 +3313,11 @@ test "Server: on an h2c listener, a first line with no method is an invalid HTTP
                 try writer.interface.flush();
                 var read_buf: [1024]u8 = undefined;
                 var reader = stream.reader(_io, &read_buf);
-                // A FIN, not a reset, and nothing before it but the 400.
+                // A FIN, not a reset, and nothing before it but the answer.
                 const answer = try reader.interface.allocRemaining(std.testing.allocator, .limited(1024));
                 defer std.testing.allocator.free(answer);
-                if (c[1]) {
-                    try std.testing.expectStringStartsWith(answer, "HTTP/1.1 400 Bad Request\r\n");
+                if (c[1]) |status| {
+                    try std.testing.expectStringStartsWith(answer, status);
                 } else {
                     try std.testing.expectEqualStrings("", answer);
                 }
@@ -4594,11 +4594,12 @@ fn expectWho(config: dusty.ServerConfig, request: []const u8, expected: []const 
     try std.testing.expect(std.mem.endsWith(u8, resp, expected));
 }
 
-test "Server: an HTTP/1.1 request needs exactly one Host" {
+test "Server: a request head is served or refused as RFC 9112 asks" {
     const io = std.testing.io;
     var server = dusty.Server(void).init(std.testing.allocator, io, .{ .listeners = loopback }, {});
     defer server.deinit();
-    server.router.get("/who", WhoHandler.handle);
+    server.router.get("/", WhoHandler.handle);
+    server.router.get("/who/:id", WhoHandler.handle);
     var future = try io.concurrent(struct {
         fn run(s: *dusty.Server(void)) !void {
             try s.run();
@@ -4607,20 +4608,62 @@ test "Server: an HTTP/1.1 request needs exactly one Host" {
     defer future.cancel(io) catch {};
     try server.waitReady(io);
 
+    const close = "Connection: close\r\n\r\n";
+    // The request, the status, and what the answer ends with.
+    const rows = [_]struct { []const u8, []const u8, []const u8 }{
+        // Section 3.2: one valid Host, which only HTTP/1.0 may leave out.
+        .{ "GET / HTTP/1.1\r\n" ++ close, "400", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\n" ++ close, "400", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a.example\r\n" ++ close, "200", "host=a.example" },
+        .{ "GET / HTTP/1.1\r\nHost: [::1]:8080\r\n" ++ close, "200", "host=[::1]:8080" },
+        .{ "GET / HTTP/1.0\r\n\r\n", "200", "host=-" },
+        .{ "GET / HTTP/1.1\r\nHost:\r\n" ++ close, "400", "" },
+        .{ "GET / HTTP/1.1\r\nHost: user@a.example\r\n" ++ close, "400", "" },
+        .{ "GET / HTTP/1.0\r\nHost: a.example/x\r\n\r\n", "400", "" },
+        // Section 3.2.2: an absolute-form target is routed by its path, and
+        // its authority is the host.
+        .{ "GET http://a.example:81/who/1?q=x HTTP/1.1\r\nHost: b.example\r\n" ++ close, "200", "host=a.example:81" },
+        .{ "GET http://a.example?q=x HTTP/1.1\r\nHost: b.example\r\n" ++ close, "200", "host=a.example" },
+        .{ "GET http://a.example HTTP/1.0\r\n\r\n", "200", "host=a.example" },
+        .{ "GET http://a.example/ HTTP/1.1\r\n" ++ close, "400", "" },
+        .{ "GET http://user@a.example/ HTTP/1.1\r\nHost: a.example\r\n" ++ close, "400", "" },
+        // The other forms, which have no route here.
+        .{ "GET * HTTP/1.1\r\nHost: a.example\r\n" ++ close, "400", "" },
+        .{ "OPTIONS * HTTP/1.1\r\nHost: a.example\r\n" ++ close, "404", "" },
+        .{ "CONNECT a.example:443 HTTP/1.1\r\nHost: a.example:443\r\n" ++ close, "404", "" },
+        .{ "CONNECT / HTTP/1.1\r\nHost: a.example\r\n" ++ close, "400", "" },
+        .{ "GET /#fragment HTTP/1.1\r\nHost: a.example\r\n" ++ close, "400", "" },
+        // Section 2.3: a later minor version is served as 1.1, another major
+        // one is not.
+        .{ "GET / HTTP/1.2\r\nHost: a.example\r\n" ++ close, "200", "host=a.example" },
+        .{ "GET / HTTP/2.0\r\nHost: a.example\r\n" ++ close, "505", "" },
+        .{ "GET / HTTP/0.9\r\nHost: a.example\r\n" ++ close, "505", "" },
+        .{ "GET /\r\n\r\n", "505", "" },
+        .{ "GET / RTSP/1.0\r\nHost: a.example\r\n" ++ close, "400", "" },
+        .{ "SOURCE / ICE/1.0\r\nHost: a.example\r\n" ++ close, "400", "" },
+        // Section 6.1: chunked is the only transfer coding.
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: Chunked\r\n" ++ close ++ "0\r\n\r\n", "200", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\t\r\n" ++ close ++ "0\r\n\r\n", "200", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n" ++ close ++ "0\r\n\r\n", "501", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n" ++ close ++ "0\r\n\r\n", "501", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n" ++ close ++ "0\r\n\r\n", "400", "" },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding:\r\nContent-Length: 2\r\n" ++ close ++ "hi", "400", "" },
+        // Faulty framing: the connection closes, keep-alive or not, and what
+        // is behind it is not served.
+        .{ "GET / HTTP/1.0\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: second\r\n\r\n", "200", "host=-" },
+    };
     var out: [2048]u8 = undefined;
-    const none = try rawAll(io, &server, "GET /who HTTP/1.1\r\nConnection: close\r\n\r\n", &out);
-    try std.testing.expect(std.mem.startsWith(u8, none, "HTTP/1.1 400 "));
-    const two = try rawAll(io, &server, "GET /who HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\nConnection: close\r\n\r\n", &out);
-    try std.testing.expect(std.mem.startsWith(u8, two, "HTTP/1.1 400 "));
-    const one = try rawAll(io, &server, "GET /who HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\n\r\n", &out);
-    try std.testing.expect(std.mem.endsWith(u8, one, "host=a.example"));
-    // HTTP/1.0 had no Host requirement.
-    const old = try rawAll(io, &server, "GET /who HTTP/1.0\r\n\r\n", &out);
-    try std.testing.expect(std.mem.indexOf(u8, old, " 200 OK\r\n") != null);
-    try std.testing.expect(std.mem.endsWith(u8, old, "host=-"));
+    for (rows) |row| {
+        errdefer std.debug.print("request: {s}\n", .{row[0]});
+        const answer = try rawAll(io, &server, row[0], &out);
+        try std.testing.expectStringStartsWith(answer, "HTTP/1.1 ");
+        try std.testing.expectEqualStrings(row[1], answer["HTTP/1.1 ".len..][0..3]);
+        try std.testing.expectStringEndsWith(answer, row[2]);
+        try std.testing.expectEqual(1, std.mem.count(u8, answer, "HTTP/1.1 "));
+    }
 }
 
-test "Server: a request body with broken framing is a 400, and the connection closes" {
+test "Server: a request body with broken or endless framing is a 400, and the connection closes" {
     const io = std.testing.io;
     var server = dusty.Server(void).init(std.testing.allocator, io, .{ .listeners = loopback }, {});
     defer server.deinit();
@@ -4638,12 +4681,36 @@ test "Server: a request body with broken framing is a 400, and the connection cl
     defer future.cancel(io) catch {};
     try server.waitReady(io);
 
+    // Each before a pipelined request that must not be served from the
+    // broken stream.
+    const long = &@as([40 * 1024]u8, @splat('0'));
+    const spaces = &@as([40 * 1024]u8, @splat(' '));
+    const ones: *const [60_000]u8 = @ptrCast(&@as([10_000][6]u8, @splat("1\r\nx\r\n".*)));
+    const rows = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "a size that is not hex", "5\r\nhello\r\nzz\r\nxx\r\n0\r\n\r\n", "400" },
+        // The framing around the body has a limit of its own, which no body
+        // limit counts.
+        .{ "a long chunk extension", "1;" ++ long ++ "\r\nx\r\n0\r\n\r\n", "400" },
+        .{ "a long chunk size", long ++ "1\r\nx\r\n0\r\n\r\n", "400" },
+        .{ "a long last chunk size", "1\r\nx\r\n" ++ long ++ "\r\n\r\n", "400" },
+        .{ "a long trailer", "1\r\nx\r\n0\r\nX-Trailer:" ++ spaces ++ "v\r\n\r\n", "400" },
+        // Small chunks earn their own framing, and bank nothing for a long
+        // extension.
+        .{ "many small chunks", ones ++ "0\r\n\r\n", "200" },
+        .{ "a long extension after many small chunks", ones ++ "1;" ++ long ++ "\r\nx\r\n0\r\n\r\n", "400" },
+    };
     var out: [2048]u8 = undefined;
-    // A chunk size that is not hex, then a pipelined request that must
-    // not be served from the broken stream.
-    const resp = try rawAll(io, &server, "POST /take HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nzz\r\nxx\r\n0\r\n\r\nPOST /take HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n", &out);
-    try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 400 "));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, resp, "HTTP/1.1 "));
+    for (rows) |row| {
+        const name, const chunks, const status = row;
+        errdefer std.debug.print("row: {s}\n", .{name});
+        const last = "POST /take HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        const request = try std.mem.concat(std.testing.allocator, u8, &.{ "POST /take HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", chunks, last });
+        defer std.testing.allocator.free(request);
+        const answer = try rawAll(io, &server, request, &out);
+        try std.testing.expectStringStartsWith(answer, "HTTP/1.1 ");
+        try std.testing.expectEqualStrings(status, answer["HTTP/1.1 ".len..][0..3]);
+        try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, status, "200")) 2 else 1), std.mem.count(u8, answer, "HTTP/1.1 "));
+    }
 }
 
 /// Sends `request` and reads until the server closes. False when it has

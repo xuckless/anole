@@ -239,6 +239,7 @@ comptime {
     _ = @import("somaxconn.zig");
     _ = @import("fd_limit.zig");
     _ = @import("config.zig");
+    _ = @import("target.zig");
     _ = @import("middleware.zig");
     _ = @import("middleware/middleware.zig");
     _ = @import("locals.zig");

@@ -3,15 +3,30 @@
 All notable changes to Anole. Before 1.0 there is no API stability promise;
 breaking changes are listed anyway.
 
-## Unreleased
+## 0.7.1 (2026-12-28)
+
+A security release: please upgrade. It bounds what a peer can make the HTTP/1.1, HTTP/2 and raw TCP servers hold or read, judges request heads as strictly as RFC 9112 asks, and carries the bug fixes made since 0.7.0. No API or C ABI change.
+
+### Changed
+
+- **HTTP/1.1 request heads are checked more strictly.** Clients that follow the RFC see no difference; these are now refused:
+  - 400: an empty `Host`, or one with userinfo, a path or a comma; `*` outside OPTIONS, `host:port` outside CONNECT, a fragment in the target; RTSP and ICE request lines.
+  - 414: a target longer than the head buffer. 501: a transfer coding other than a lone `chunked`. 505: a major version other than 1.
+  - An absolute-form target (`GET http://host/path`) is routed by its path, with its authority as the `Host`. An HTTP/1.0 request with `Transfer-Encoding` ends its connection.
+- **Chunked framing has a budget**, in requests and in the client's responses: 16 KiB of chunk sizes, extensions and trailers a message, plus 32 bytes for each chunk. Past it a request is a 400 and the connection closes, and a client read fails with `ChunkFramingTooLarge`.
+- **The HTTP client** fails with `UnsupportedTransferEncoding` on a response under a transfer coding other than a lone `chunked`, instead of returning the body still coded; it does not reuse a connection after an HTTP/1.0 response with `Transfer-Encoding`; and CONNECT sends `host:port` as its target.
+- **llhttp 9.5.0**, from 9.3.1.
 
 ### Fixed
+
+- **A raw TCP listener with length or varint framing no longer reserves a frame's announced size up front**: the buffer grows with the bytes received.
 
 - **An SSE stream served without a park (the handler's own task) no longer hangs its handler when a publish comes as the stream ends** (#266): the publish claimed a sender that nothing would run, and the end waited for it forever, leaking the connection and the subscriber. The end now lets that sender go, and a cancel caught while the stream waited is re-raised.
 - **An SSE stream whose park failed after a publish past `max_queued_bytes` now ends** (#263): the end that publish queued was dropped with the queue before the fallback took over, so the stream stayed open until the peer left. It now writes the open line, the replay and the end, with `on_close` reason `.slow` counted once.
 - **`anole.doc(texts, anole.cached(options, h))` caches** (#267): only an outermost `cached` installed the route's response cache, although the route's info and the OpenAPI document said it was cached; `doc` around `cached` on a POST route is now the same compile error as `cached` alone.
 - **A WebSocket send from a thread off zio's executors on a socket in a flush batch no longer starts a second flusher** (#270): the batch is now always held through its backstop once it has joined one, so its flusher task has one owner; before, the frames could also sit unflushed until the next send or read.
 - **A gRPC `Channel` that redials closes the connections it replaced** once the calls on them have ended (#268); it used to keep every one (sockets, buffers, QUIC state) until `close`, so a long-lived channel through GOAWAYs or network flaps grew without bound.
+- **The HTTP/2 stream table uses nghttp2 1.71's hash**, with plain linear probing: 12 bytes a slot instead of 13.
 
 ## 0.7.0 (2026-11-27)
 
