@@ -200,13 +200,18 @@ fn mediaSubtype(typ: []const u8) []const u8 {
     return if (std.ascii.startsWithIgnoreCase(typ, prefix)) typ[prefix.len..] else typ;
 }
 
-/// A NumericDate claim: absent, present but not a whole i64, or its value.
+/// A NumericDate claim: absent, present but no number in i64, or its value
+/// floored (RFC 7519 allows fractions).
 /// Present-but-invalid must fail closed, not skip the check like absent does.
 const DateClaim = union(enum) { absent, invalid, value: i64 };
 
 fn dateClaim(v: Verified, name: []const u8) DateClaim {
-    if (v.claims.get(name) == null) return .absent;
-    return if (v.integer(name)) |n| .{ .value = n } else .invalid;
+    const claim = v.claims.get(name) orelse return .absent;
+    return switch (claim) {
+        .integer => |i| .{ .value = i },
+        .float => |x| if (x >= -0x1p63 and x < 0x1p63) .{ .value = @intFromFloat(@floor(x)) } else .invalid,
+        else => .invalid,
+    };
 }
 
 fn checkClaims(v: Verified, policy: Policy, now: i64) Error!void {
@@ -482,6 +487,14 @@ test "claims: times past what an i64 holds are refused, not a crash" {
     , .{});
     const v2: Verified = .{ .header = .empty, .claims = claims2.object, .alg = .HS256, .kid = null };
     try std.testing.expectError(error.TooOld, checkClaims(v2, .{ .require_exp = false, .max_age = .fromSeconds(60) }, 1700000000));
+    // A fractional date is floored (RFC 7519 2).
+    const claims3 = try std.json.parseFromSliceLeaky(std.json.Value, arena,
+        \\{"exp":1700000100.9,"nbf":1699999999.5,"iat":1699999999.5}
+    , .{});
+    const v3: Verified = .{ .header = .empty, .claims = claims3.object, .alg = .HS256, .kid = null };
+    try checkClaims(v3, .{}, 1700000000);
+    try std.testing.expectError(error.Expired, checkClaims(v3, .{ .leeway = .fromSeconds(0) }, 1700000100));
+    try std.testing.expectEqual(@as(?i64, null), v3.integer("exp"));
 }
 
 test "fuzz: JWS verification and JWK Sets" {
