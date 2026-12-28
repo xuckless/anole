@@ -22,7 +22,7 @@ import urllib.request
 # ngtcp2 comes from the xuckless fork: v1.26.0 plus its patches (pinned
 # by git URL); nghttp3 too: v1.19.0 plus nghttp3_conn_add_extra_setting.
 VERSIONED = {
-    "ngtcp2": ("ngtcp2/ngtcp2", "1.26.0", r"xuckless/ngtcp2#f1a84f085023df3264826b10d7a73d306d15b048"),
+    "ngtcp2": ("ngtcp2/ngtcp2", "1.26.0", r"xuckless/ngtcp2#1a6b79214752576d8b26fa1f721c3d834a847eb4"),
     "nghttp3": ("ngtcp2/nghttp3", "1.19.0", r"xuckless/nghttp3/archive/dd0d1ce0f789b976376c4d1d0640009a4a54d602"),
     "zlib-ng": ("zlib-ng/zlib-ng", "2.3.3", r"zlib-ng/archive/refs/tags/2\.3\.3\.tar"),
     "zstd": ("facebook/zstd", "1.6.0", r"zstd/archive/refs/tags/v1\.6\.0\.tar"),
