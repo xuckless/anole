@@ -1266,6 +1266,8 @@ test "h3 server: a host field naming another authority than :authority gets 400;
         // closing the connection; these it lets through.
         .{ .authority = "a.example,b.example", .host = null, .status = 400, .body = "" },
         .{ .authority = "a.example:x", .host = null, .status = 400, .body = "" },
+        .{ .authority = null, .host = "a.example,b.example", .status = 400, .body = "" },
+        .{ .authority = null, .host = "a.example:x", .status = 400, .body = "" },
     };
     for (cases) |cs| {
         var hs: [5]client.Header = undefined;

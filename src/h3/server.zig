@@ -3366,20 +3366,21 @@ pub fn Endpoint(comptime Ctx: type) type {
                 // makes the request malformed. nghttp3 has already refused
                 // a second or empty `host`, an empty `:authority`, and a
                 // request with neither; a `host` alone is the authority.
-                if (!too_many and s.authority.len > 0) {
-                    const host = request.headers.get("Host");
-                    // `:authority` is host[:port], as HTTP/1.1 takes a Host.
-                    if (!dusty.isHost(s.authority) or (host != null and !std.ascii.eqlIgnoreCase(host.?, s.authority))) {
+                const host = request.headers.get("Host");
+                const named: ?[]const u8 = if (s.authority.len > 0) s.authority else host;
+                if (!too_many) if (named) |authority| {
+                    // The authority is host[:port], as HTTP/1.1 takes a Host.
+                    if (!dusty.isHost(authority) or (host != null and !std.ascii.eqlIgnoreCase(host.?, authority))) {
                         response.status = .bad_request;
                         {
                             try response.write();
                             return null;
                         }
                     }
-                    if (host == null) request.headers.add("Host", s.authority) catch {
+                    if (host == null) request.headers.add("Host", authority) catch {
                         too_many = true;
                     };
-                }
+                };
                 if (!too_many and early) {
                     _ = ep.early_served.fetchAdd(1, .monotonic);
                     if (request.headers.get(early_data.header) == null) request.headers.put(early_data.header, "1") catch {

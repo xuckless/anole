@@ -120,9 +120,10 @@ pub const Request = struct {
                 if (!validValueRfc9113(value)) return .malformed;
             },
             .host => {
-                // Routing is settled by the head (nghttp2 master).
-                if (is_trailer or !check(authority_chars_no_at, value)) return .ignore;
-                if (!r.pseudo(value, .host)) return .malformed;
+                // Routing is settled by the head (nghttp2 master). There it
+                // is checked as :authority is: stricter than nghttp2.
+                if (is_trailer) return .ignore;
+                if (!isHost(value) or !r.pseudo(value, .host)) return .malformed;
             },
             .content_length => {
                 if (r.content_length != null) return .malformed;
@@ -361,8 +362,6 @@ const path_chars = table(range('!', '~'), true);
 const authority_symbols = "!$%&'()*+,-.:;=[]_~";
 /// VALID_AUTHORITY_CHARS (nghttp2_helper.c).
 const authority_chars = table(authority_symbols ++ "@" ++ digits ++ lower ++ upper, false);
-/// nghttp2_http.c's copy, without '@' (no userinfo in :authority or host).
-const authority_chars_no_at = table(authority_symbols ++ digits ++ lower ++ upper, false);
 
 fn check(comptime t: [256]u8, s: []const u8) bool {
     for (s) |ch| if (t[ch] == 0) return false;

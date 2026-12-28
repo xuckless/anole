@@ -174,7 +174,7 @@ pub const unmapIpv4 = @import("server.zig").unmapIpv4;
 pub const describeListener = @import("server.zig").describeListener;
 /// The open-file limit, and the connection cap worked out from it.
 pub const fd_limit = @import("fd_limit.zig");
-/// Whether a value is host[:port], for HTTP/3's `:authority`.
+/// Whether a value is host[:port], for HTTP/3's authority.
 pub const isHost = @import("target.zig").isHost;
 pub const StaticOptions = @import("server/static.zig").StaticOptions;
 /// IMF-fixdate to seconds since the epoch (the S3 client shares it).

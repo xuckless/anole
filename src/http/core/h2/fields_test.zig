@@ -142,8 +142,13 @@ test "h2 fields: host and :authority" {
     // only says SHOULD).
     try expect(accepts(cat(base, &.{ .{ ":authority", "a.example" }, .{ "host", "b.example" } }), opts));
     var r: Request = .{};
-    // A bad host is dropped, a second one is malformed, an empty one too.
-    try expectEqual(Verdict.ignore, verdict(&r, "host", "user@a.example"));
+    // A bad host is malformed, a second one too, and an empty one.
+    for ([_][]const u8{ "user@a.example", "a.example/x", "a.example,b.example", ":443", "a.example:x" }) |v| {
+        errdefer std.debug.print("host {s}\n", .{v});
+        r = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, "host", v));
+    }
+    r = .{};
     try expectEqual(Verdict.ok, verdict(&r, "host", "a.example"));
     try expectEqual(Verdict.malformed, verdict(&r, "host", "a.example"));
     r = .{};
