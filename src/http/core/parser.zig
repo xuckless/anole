@@ -168,9 +168,9 @@ pub const RequestParser = struct {
         headers_complete: bool = false,
         message_complete: bool = false,
 
-        // Body reading state
-        body_dest_buf: []u8 = &.{}, // Where onBody should copy to
-        body_dest_pos: usize = 0, // How much onBody has written
+        /// Body bytes `onBody` found, still lying in the connection's read
+        /// buffer, and not yet handed to a reader.
+        body: []const u8 = &.{},
     };
 
     pub fn init(self: *RequestParser, request: *Request) !void {
@@ -231,11 +231,6 @@ pub const RequestParser = struct {
 
     pub fn resumeParsing(self: *RequestParser) void {
         c.llhttp_resume(&self.parser);
-    }
-
-    pub fn prepareBodyRead(self: *RequestParser, dest: []u8) void {
-        self.state.body_dest_buf = dest;
-        self.state.body_dest_pos = 0;
     }
 
     pub fn getConsumedBytes(self: *RequestParser, buf_start: [*c]const u8) usize {
@@ -357,17 +352,11 @@ pub const RequestParser = struct {
 
     fn onBody(parser: ?*c.llhttp_t, at: [*c]const u8, length: usize) callconv(.c) c_int {
         const self: *RequestParser = @fieldParentPtr("parser", parser.?);
-        self.framing.body_len += length;
-
-        const available = self.state.body_dest_buf.len - self.state.body_dest_pos;
-        const to_copy = @min(length, available);
-
-        if (to_copy > 0) {
-            @memcpy(self.state.body_dest_buf[self.state.body_dest_pos..][0..to_copy], at[0..to_copy]);
-            self.state.body_dest_pos += to_copy;
-        }
-
-        return 0;
+        // The end of a span an earlier pause split: nothing new.
+        if (length == 0) return 0;
+        self.framing.body_len = length;
+        self.state.body = at[0..length];
+        return c.HPE_PAUSED; // One piece per feed, for the body reader to hand over
     }
 
     fn onMessageComplete(parser: ?*c.llhttp_t) callconv(.c) c_int {
@@ -424,9 +413,9 @@ pub const ResponseParser = struct {
         // An interim response was read and dropped on the way to this one.
         saw_interim: bool = false,
 
-        // Body reading state
-        body_dest_buf: []u8 = &.{}, // Where onBody should copy to
-        body_dest_pos: usize = 0, // How much onBody has written
+        /// Body bytes `onBody` found, still lying in the connection's read
+        /// buffer, and not yet handed to a reader.
+        body: []const u8 = &.{},
     };
 
     pub fn init(self: *ResponseParser, response: *ParsedResponse, max_headers: usize) !void {
@@ -495,11 +484,6 @@ pub const ResponseParser = struct {
 
     pub fn resumeParsing(self: *ResponseParser) void {
         c.llhttp_resume(&self.parser);
-    }
-
-    pub fn prepareBodyRead(self: *ResponseParser, dest: []u8) void {
-        self.state.body_dest_buf = dest;
-        self.state.body_dest_pos = 0;
     }
 
     pub fn getConsumedBytes(self: *ResponseParser, buf_start: [*c]const u8) usize {
@@ -637,17 +621,11 @@ pub const ResponseParser = struct {
 
     fn onBody(parser: ?*c.llhttp_t, at: [*c]const u8, length: usize) callconv(.c) c_int {
         const self: *ResponseParser = @fieldParentPtr("parser", parser.?);
-        self.framing.body_len += length;
-
-        const available = self.state.body_dest_buf.len - self.state.body_dest_pos;
-        const to_copy = @min(length, available);
-
-        if (to_copy > 0) {
-            @memcpy(self.state.body_dest_buf[self.state.body_dest_pos..][0..to_copy], at[0..to_copy]);
-            self.state.body_dest_pos += to_copy;
-        }
-
-        return 0;
+        // The end of a span an earlier pause split: nothing new.
+        if (length == 0) return 0;
+        self.framing.body_len = length;
+        self.state.body = at[0..length];
+        return c.HPE_PAUSED; // One piece per feed, for the body reader to hand over
     }
 
     fn onMessageComplete(parser: ?*c.llhttp_t) callconv(.c) c_int {
@@ -660,9 +638,10 @@ pub const ResponseParser = struct {
 
 /// Generic streaming body reader for HTTP messages.
 /// Works with any parser type that has the standard body reading interface:
-/// - `state.body_dest_pos: usize`
+/// - `state.body: []const u8`, set by a `feed` that found body bytes, which
+///   then stops as `error.Paused`
 /// - `isBodyComplete() bool`
-/// - `prepareBodyRead(dest: []u8) void`
+/// - `resumeParsing() void`
 /// - `feed(data: []const u8) (ParseError || error{Paused})!void`
 /// - `finish() ParseError!void`
 /// - `getConsumedBytes(ptr: [*c]const u8) usize`
@@ -765,6 +744,7 @@ pub fn BodyReader(comptime Parser: type) type {
         /// vtable requires. Mirrors `fail` on the buffered body writer.
         fn fail(self: *Self, cause: Error) std.Io.Reader.StreamError {
             self.err = if (Parser == RequestParser) requestCause(cause) else cause;
+            if (self.request) |req| req._body_error = self.err;
             return error.ReadFailed;
         }
 
@@ -949,36 +929,29 @@ pub fn BodyReader(comptime Parser: type) type {
                 };
             }
 
+            if (limit == .nothing) return 0;
             const parser = self.parser;
             const conn = self.transport.reader;
 
-            const dest = limit.slice(try w.writableSliceGreedy(1));
-            if (dest.len == 0) return 0;
-
-            // Check if body is already complete
-            if (parser.isBodyComplete()) {
-                return error.EndOfStream;
-            }
-
-            // Setup destination for onBody callback (resets body_dest_pos to 0)
-            parser.prepareBodyRead(dest);
-
-            // Loop until we have body bytes, body is complete, or error occurs
-            // This handles cases where parser consumes framing data (chunk headers)
-            // but doesn't produce body bytes yet - we must not return 0 mid-body
+            // A feed can take in framing (a chunk header) and find no body,
+            // and this must not return 0 in the middle of one.
             while (true) {
-                // If we have body bytes, return them
-                if (parser.state.body_dest_pos > 0) {
-                    w.advance(parser.state.body_dest_pos);
-                    return parser.state.body_dest_pos;
+                // Straight from the read buffer. What `w` does not take, or
+                // fails to, stays for the next read.
+                if (parser.state.body.len > 0) {
+                    const n = try w.write(limit.sliceConst(parser.state.body));
+                    parser.state.body = parser.state.body[n..];
+                    // Go on with what is here, so a message whose end has
+                    // arrived is complete with its last body byte: a reader
+                    // that takes exactly the body, as a decoder does, never
+                    // asks again. The parser repeats a failure on the next
+                    // read, which reports it.
+                    if (parser.state.body.len == 0) self.feedBuffered() catch {};
+                    return n;
                 }
 
-                // Check if body is complete
-                if (parser.isBodyComplete()) {
-                    return error.EndOfStream;
-                }
+                if (parser.isBodyComplete()) return error.EndOfStream;
 
-                // Ensure connection buffer has data
                 if (conn.bufferedLen() == 0) {
                     conn.fillMore() catch |err| switch (err) {
                         error.EndOfStream => {
@@ -1007,34 +980,26 @@ pub fn BodyReader(comptime Parser: type) type {
                     };
                 }
 
-                // Get buffered data
-                const buffered = conn.buffered();
-                if (buffered.len == 0) {
-                    return 0;
-                }
+                self.feedBuffered() catch |e| return self.fail(e);
+            }
+        }
 
-                // Limit feed size to available dest space to avoid consuming more than we can store
-                const available = dest.len - parser.state.body_dest_pos;
-                const to_feed = @min(buffered.len, available);
-
-                // Feed data to parser (may consume framing data without producing body bytes)
-                if (parser.feed(buffered[0..to_feed])) {
-                    // Not paused - consumed all bytes
-                    conn.toss(to_feed);
-                } else |err| {
-                    switch (err) {
-                        // Paused means onMessageComplete was called
-                        error.Paused => {
-                            const consumed = parser.getConsumedBytes(buffered.ptr);
-                            conn.toss(consumed);
-                        },
-                        // Framing the parser rejected: the bytes arrived, they
-                        // just were not a body.
-                        else => |e| return self.fail(e),
-                    }
-                }
-
-                // Continue loop to check if we got body bytes now
+        /// Feeds the parser what has arrived, up to the next piece of body
+        /// or the end of the message.
+        fn feedBuffered(self: *Self) ParseError!void {
+            const conn = self.transport.reader;
+            const buffered = conn.buffered();
+            // It stopped at the last piece of body, if there was one.
+            self.parser.resumeParsing();
+            if (self.parser.feed(buffered)) {
+                conn.toss(buffered.len);
+            } else |err| switch (err) {
+                error.Paused => conn.toss(self.parser.getConsumedBytes(buffered.ptr)),
+                else => |e| {
+                    // Found in a feed that then went past the framing budget.
+                    self.parser.state.body = &.{};
+                    return e;
+                },
             }
         }
     };
