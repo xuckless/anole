@@ -250,9 +250,8 @@ pub const Decoder = struct {
                         .frame => |h| {
                             const total = h.header + h.payload;
                             if (d.carry.items.len < total) {
-                                try d.carry.ensureTotalCapacity(d.gpa, total);
                                 const take = @min(total - d.carry.items.len, input.len - at);
-                                d.carry.appendSliceAssumeCapacity(input[at..][0..take]);
+                                try d.carry.appendSlice(d.gpa, input[at..][0..take]);
                                 at += take;
                             }
                             if (d.carry.items.len < total) return .{ .consumed = at, .frame = null };
@@ -295,8 +294,7 @@ pub const Decoder = struct {
                     const total = h.header + h.payload;
                     if (rest.len < total) {
                         const hold = d.stash();
-                        try hold.ensureTotalCapacity(d.gpa, total);
-                        hold.appendSliceAssumeCapacity(rest);
+                        try hold.appendSlice(d.gpa, rest);
                         at.* = input.len;
                         return;
                     }
@@ -526,6 +524,34 @@ test "framing: a frame straddling bursts is carried, then delivered whole" {
     try d.feed("", &frames, gpa);
     try testing.expect(!d.pending());
     try testing.expectEqual(@as(usize, 0), d.carry.capacity);
+}
+
+test "framing: an announced length reserves nothing before its bytes arrive" {
+    const length: Framing = .{ .length = .{} };
+    const varint: Framing = .{ .varint = .{} };
+    // Every row announces the default max, 1 MiB, and sends 3 bytes of it.
+    const rows = [_]struct { name: []const u8, framing: Framing, reads: []const []const u8 }{
+        .{ .name = "length", .framing = length, .reads = &.{"\x00\x10\x00\x00abc"} },
+        .{ .name = "length, header split", .framing = length, .reads = &.{ "\x00\x10", "\x00\x00abc" } },
+        .{ .name = "varint", .framing = varint, .reads = &.{"\x80\x80\x40abc"} },
+        .{ .name = "varint, header split", .framing = varint, .reads = &.{ "\x80", "\x80\x40abc" } },
+    };
+    var frames: std.ArrayList([]const u8) = .empty;
+    defer frames.deinit(testing.allocator);
+    for (rows) |row| {
+        errdefer std.debug.print("row: {s}\n", .{row.name});
+        var mem: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&mem);
+        var d: Decoder = .init(fba.allocator(), row.framing);
+        defer d.deinit();
+        var sent: usize = 0;
+        for (row.reads) |read| {
+            try d.feed(read, &frames, testing.allocator);
+            sent += read.len;
+        }
+        try testing.expectEqual(@as(usize, 0), frames.items.len);
+        try testing.expectEqual(sent, d.pendingLen());
+    }
 }
 
 test "framing: encodePrefix round-trips through the decoder" {
