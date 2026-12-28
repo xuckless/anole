@@ -1262,6 +1262,10 @@ test "h3 server: a host field naming another authority than :authority gets 400;
         .{ .authority = "localhost", .host = "LocalHost", .status = 200, .body = "LocalHost" },
         .{ .authority = null, .host = "a.example", .status = 200, .body = "a.example" },
         .{ .authority = "b.example", .host = null, .status = 200, .body = "b.example" },
+        // Userinfo and a path ("u@a", "a/x") nghttp3 refuses itself,
+        // closing the connection; these it lets through.
+        .{ .authority = "a.example,b.example", .host = null, .status = 400, .body = "" },
+        .{ .authority = "a.example:x", .host = null, .status = 400, .body = "" },
     };
     for (cases) |cs| {
         var hs: [5]client.Header = undefined;
@@ -1282,6 +1286,7 @@ test "h3 server: a host field naming another authority than :authority gets 400;
             hs[n] = .{ .name = "host", .value = x };
             n += 1;
         }
+        errdefer std.debug.print("authority {?s} host {?s}\n", .{ cs.authority, cs.host });
         const s = try conn.request(hs[0..n], .{});
         defer s.release();
         try s.waitHead();

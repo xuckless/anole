@@ -151,6 +151,16 @@ test "h2 fields: host and :authority" {
     // No userinfo in :authority.
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, ":authority", "user@a.example"));
+    // Only host[:port], as HTTP/1.1 takes a Host.
+    for ([_][]const u8{ "a.example/x", "a.example,b.example", ":443", "a.example:x", "a.example:1:2", "[::1" }) |v| {
+        errdefer std.debug.print(":authority {s}\n", .{v});
+        r = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, ":authority", v));
+    }
+    for ([_][]const u8{ "a.example:443", "[::1]:8080", "127.0.0.1" }) |v| {
+        r = .{};
+        try expectEqual(Verdict.ok, verdict(&r, ":authority", v));
+    }
     // Empty pseudo-header values are malformed.
     for ([_][]const u8{ ":method", ":scheme", ":path", ":authority" }) |name| {
         r = .{};

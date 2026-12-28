@@ -3367,15 +3367,16 @@ pub fn Endpoint(comptime Ctx: type) type {
                 // a second or empty `host`, an empty `:authority`, and a
                 // request with neither; a `host` alone is the authority.
                 if (!too_many and s.authority.len > 0) {
-                    if (request.headers.get("Host")) |host| {
-                        if (!std.ascii.eqlIgnoreCase(host, s.authority)) {
-                            response.status = .bad_request;
-                            {
-                                try response.write();
-                                return null;
-                            }
+                    const host = request.headers.get("Host");
+                    // `:authority` is host[:port], as HTTP/1.1 takes a Host.
+                    if (!dusty.isHost(s.authority) or (host != null and !std.ascii.eqlIgnoreCase(host.?, s.authority))) {
+                        response.status = .bad_request;
+                        {
+                            try response.write();
+                            return null;
                         }
-                    } else request.headers.add("Host", s.authority) catch {
+                    }
+                    if (host == null) request.headers.add("Host", s.authority) catch {
                         too_many = true;
                     };
                 }

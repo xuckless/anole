@@ -21,6 +21,7 @@
 //! Nothing is allocated or kept: the slices are the caller's.
 
 const std = @import("std");
+const isHost = @import("../target.zig").isHost;
 
 pub const Verdict = enum { ok, ignore, malformed };
 
@@ -91,7 +92,8 @@ pub const Request = struct {
             return if (validValueRfc9113(value)) .ok else .ignore;
         };
         switch (t) {
-            .authority => if (!check(authority_chars_no_at, value) or !r.pseudo(value, .authority)) return .malformed,
+            // host[:port], as HTTP/1.1 takes a Host: stricter than nghttp2.
+            .authority => if (!isHost(value) or !r.pseudo(value, .authority)) return .malformed,
             .method => {
                 if (!validMethod(value) or !r.pseudo(value, .method)) return .malformed;
                 if (std.mem.eql(u8, value, "CONNECT")) {
