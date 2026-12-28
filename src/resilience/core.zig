@@ -217,6 +217,16 @@ pub const Breaker = struct {
     pub const Permit = struct { probe: bool };
     pub const Outcome = enum { success, failure, neutral };
 
+    /// `State`, and the two moves whose winner still has fields to write:
+    ///
+    ///   closed, half_open --trip--> tripping --> open
+    ///   open --allow, due--> arming --> half_open
+    ///   half_open --probes succeeded--> closed
+    ///
+    /// Only the caller that moved into `tripping` or `arming` writes the
+    /// deadline or the probe counts; until it moves on, calls are refused.
+    const Phase = enum(u8) { closed, half_open, open, arming, tripping };
+
     const Bucket = struct {
         epoch: std.atomic.Value(u64) = .init(std.math.maxInt(u64)),
         calls: std.atomic.Value(u32) = .init(0),
@@ -229,7 +239,7 @@ pub const Breaker = struct {
     name_len: u8 = 0,
     metrics: ?*const Metrics = null,
     _bucket_ns: i64,
-    _state: std.atomic.Value(u8) = .init(0),
+    _state: std.atomic.Value(Phase) = .init(.closed),
     _consecutive: std.atomic.Value(u32) = .init(0),
     _buckets: [10]Bucket = @splat(.{}),
     _open_until: std.atomic.Value(i64) = .init(0),
@@ -268,7 +278,11 @@ pub const Breaker = struct {
     }
 
     pub fn state(b: *const Breaker) State {
-        return @fromBackingInt(@intCast(b._state.load(.acquire)));
+        return switch (b._state.load(.acquire)) {
+            .closed => .closed,
+            .half_open => .half_open,
+            .open, .arming, .tripping => .open,
+        };
     }
 
     /// When an open breaker lets the next probe through (awake ns).
@@ -285,10 +299,10 @@ pub const Breaker = struct {
 
     /// Back to closed, counts cleared (tests, admin).
     pub fn reset(b: *Breaker) void {
-        const prev = b._state.swap(0, .acq_rel);
+        const prev = b._state.swap(.closed, .acq_rel);
         b.clear();
         b._open_for.store(@intCast(@min(b.options.open_for.nanoseconds, std.math.maxInt(i64))), .monotonic);
-        if (prev != 0) b.announce(.closed);
+        if (prev != .closed) b.announce(.closed);
     }
 
     fn clear(b: *Breaker) void {
@@ -301,6 +315,10 @@ pub const Breaker = struct {
         }
     }
 
+    /// Tests: runs once, between `allow` finding the open period over and
+    /// its claim of the move to half-open. Test builds only.
+    pub var test_before_claim: if (builtin.is_test) ?*const fn (*Breaker) void else void = if (builtin.is_test) null else {};
+
     /// Lets go of a breaker `Breakers.get` returned, once per `get`; it
     /// must not be used after. Not for one made with `init`.
     pub fn release(b: *Breaker) void {
@@ -310,20 +328,23 @@ pub const Breaker = struct {
     /// Null: open, reject the call. `now` is the awake clock in ns, passed
     /// in so tests are deterministic.
     pub fn allow(b: *Breaker, now: i96) ?Permit {
-        var st = b.state();
-        if (st == .open) {
-            if (now < b._open_until.load(.monotonic)) {
-                if (b.metrics) |m| m.on_rejected(m.context, b.kind, b.name());
-                return null;
+        var phase = b._state.load(.acquire);
+        if (phase == .open and now >= b._open_until.load(.monotonic)) {
+            if (comptime builtin.is_test) if (test_before_claim) |hook| {
+                test_before_claim = null;
+                hook(b);
+            };
+            if (b._state.cmpxchgStrong(.open, .arming, .acq_rel, .acquire)) |seen| {
+                phase = seen;
+            } else {
+                b._probes.store(0, .monotonic);
+                b._probe_ok.store(0, .monotonic);
+                // Fails only if `reset` closed it meanwhile.
+                if (b._state.cmpxchgStrong(.arming, .half_open, .acq_rel, .acquire) == null) b.announce(.half_open);
+                phase = b._state.load(.acquire);
             }
-            b._probes.store(0, .monotonic);
-            b._probe_ok.store(0, .monotonic);
-            if (b._state.cmpxchgStrong(@backingInt(State.open), @backingInt(State.half_open), .acq_rel, .acquire) == null) {
-                b.announce(.half_open);
-            }
-            st = b.state();
         }
-        switch (st) {
+        switch (phase) {
             .closed => {
                 _ = b._holds.fetchAdd(1, .monotonic);
                 return .{ .probe = false };
@@ -338,7 +359,7 @@ pub const Breaker = struct {
                 if (b.metrics) |m| m.on_rejected(m.context, b.kind, b.name());
                 return null;
             },
-            .open => {
+            .open, .arming, .tripping => {
                 if (b.metrics) |m| m.on_rejected(m.context, b.kind, b.name());
                 return null;
             },
@@ -406,13 +427,14 @@ pub const Breaker = struct {
     }
 
     fn close(b: *Breaker) void {
-        if (b._state.cmpxchgStrong(@backingInt(State.half_open), @backingInt(State.closed), .acq_rel, .acquire) != null) return;
+        if (b._state.cmpxchgStrong(.half_open, .closed, .acq_rel, .acquire) != null) return;
         b.clear();
         b._open_for.store(@intCast(@min(b.options.open_for.nanoseconds, std.math.maxInt(i64))), .monotonic);
         b.announce(.closed);
     }
 
-    fn trip(b: *Breaker, from: State, now_ns: i64, double: bool) void {
+    fn trip(b: *Breaker, from: Phase, now_ns: i64, double: bool) void {
+        if (b._state.cmpxchgStrong(from, .tripping, .acq_rel, .acquire) != null) return;
         var period = b._open_for.load(.monotonic);
         if (double) {
             const cap: i64 = @intCast(@min(b.options.max_open_for.nanoseconds, std.math.maxInt(i64)));
@@ -422,7 +444,8 @@ pub const Breaker = struct {
         // Cut by a random part of up to a fifth.
         const cut: i64 = @intCast(b.random() % @as(u64, @intCast(@max(1, @divTrunc(period, 5)))));
         b._open_until.store(now_ns +| (period - cut), .monotonic);
-        if (b._state.cmpxchgStrong(@backingInt(from), @backingInt(State.open), .acq_rel, .acquire) != null) return;
+        // Fails only if `reset` closed it meanwhile.
+        if (b._state.cmpxchgStrong(.tripping, .open, .acq_rel, .acquire) != null) return;
         b._consecutive.store(0, .monotonic);
         b.announce(.open);
     }
@@ -889,6 +912,33 @@ test "breaker: half-open lets one probe; success closes and resets open_for; fai
     trip(&b, now);
     try testing.expect(b.allow(now + 700 * std.time.ns_per_ms) == null);
     try testing.expect(b.allow(now + 1100 * std.time.ns_per_ms) != null);
+}
+
+test "breaker: the caller that loses the move to half-open admits no second probe" {
+    const Winner = struct {
+        var permit: ?Breaker.Permit = null;
+        fn claim(b: *Breaker) void {
+            permit = b.allow(2 * sec);
+        }
+    };
+    var b: Breaker = .init(.{ .open_for = ms(1000) }, .redis, "t");
+    for (0..5) |_| b.record(b.allow(0).?, .failure, 0);
+    Breaker.test_before_claim = Winner.claim;
+    defer Breaker.test_before_claim = null;
+    const loser = b.allow(2 * sec);
+    try testing.expect(Winner.permit != null);
+    try testing.expect(loser == null);
+}
+
+test "breaker: two probes that fail are one backoff step" {
+    var b: Breaker = .init(.{ .open_for = ms(1000), .half_open_calls = 2 }, .redis, "t");
+    for (0..5) |_| b.record(b.allow(0).?, .failure, 0);
+    const first = b.allow(2 * sec).?;
+    const second = b.allow(2 * sec).?;
+    b.record(first, .failure, 2 * sec);
+    b.record(second, .failure, 2 * sec);
+    // Doubled once to 2 s, less the cut.
+    try testing.expect(b.allow(2 * sec + 2100 * std.time.ns_per_ms) != null);
 }
 
 test "breaker: neutral outcomes change nothing; a non-probe call recorded while open only counts in buckets" {
