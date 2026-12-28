@@ -917,12 +917,6 @@ pub const Topics = struct {
                 var cur = first;
                 while (cur) |n| : (cur = n.next) try entries.append(self.gpa, replay.Entry.fromTopicNode(n));
             }
-            // The same caps as the resume path: a `last` replay is bounded
-            // in entries and queued bytes, never just by the ring sizes.
-            if (entries.items.len > cfg.max_per_resume) entries.clearRetainingCapacity();
-            var bytes: usize = 0;
-            for (entries.items) |e| bytes += e.payload.cost();
-            if (bytes > self.options.max_queued_bytes) entries.clearRetainingCapacity();
         } else return;
 
         std.mem.sort(*replay.Entry, entries.items, {}, struct {
@@ -930,7 +924,16 @@ pub const Topics = struct {
                 return a.payload.seq < b.payload.seq;
             }
         }.less);
-        for (entries.items) |e| {
+        // A replay is bounded in entries and queued bytes, never just by the
+        // ring sizes: the newest that fit. (A resume over a cap is already
+        // empty, a gap.)
+        var from = entries.items.len;
+        var bytes: usize = 0;
+        while (from > 0 and entries.items.len - from < cfg.max_per_resume) : (from -= 1) {
+            bytes += entries.items[from - 1].payload.cost();
+            if (bytes > self.options.max_queued_bytes) break;
+        }
+        for (entries.items[from..]) |e| {
             e.payload.retain();
             errdefer e.payload.release(self.gpa);
             try self.enqueueLocked(sub, e.payload);
