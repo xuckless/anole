@@ -164,6 +164,8 @@ pub const RequestParser = struct {
         has_header_field: bool = false,
         header_field: []const u8 = "",
         header_value: []const u8 = "",
+        /// `Cookie` fields seen: more than one are joined at the head's end.
+        cookie_fields: usize = 0,
 
         headers_complete: bool = false,
         message_complete: bool = false,
@@ -326,6 +328,7 @@ pub const RequestParser = struct {
             if (!headers.grow(self.request.arena, self.request._config.max_header_count)) return -1;
             headers.add(self.state.header_field, value) catch return -1;
         };
+        if (std.ascii.eqlIgnoreCase(self.state.header_field, "cookie")) self.state.cookie_fields += 1;
 
         self.state.header_value = "";
         self.state.header_field = "";
@@ -337,6 +340,21 @@ pub const RequestParser = struct {
     fn onHeadersComplete(parser: ?*c.llhttp_t) callconv(.c) c_int {
         const self: *RequestParser = @fieldParentPtr("parser", parser.?);
         if (!self.state.has_version) return -1;
+
+        // One `Cookie`, joined with "; " as over HTTP/2 and HTTP/3. Joined
+        // once here, not field by field, so many of them cost linear time.
+        if (self.state.cookie_fields > 1) {
+            const headers = &self.request.headers;
+            var joined: std.ArrayList(u8) = .empty;
+            var it = headers.iterator();
+            while (it.next()) |h| {
+                if (!std.ascii.eqlIgnoreCase(h.key, "cookie")) continue;
+                if (joined.items.len > 0) joined.appendSlice(self.request.arena, "; ") catch return -1;
+                joined.appendSlice(self.request.arena, h.value) catch return -1;
+            }
+            _ = headers.remove("Cookie");
+            headers.add("Cookie", joined.items) catch unreachable; // `remove` made room
+        }
 
         self.request._applyEntityHeaders();
 

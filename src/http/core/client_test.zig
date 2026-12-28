@@ -2737,6 +2737,30 @@ test "client: upload abort closes the connection and does not pool it" {
     fake_future.await(io);
 }
 
+test "client: upload with an invalid trailer closes the connection and does not pool it" {
+    const io = std.testing.io;
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var fake: UploadServer = .{ .listener = try addr.listen(io, .{ .reuse_address = true }) };
+    defer fake.listener.deinit(io);
+    var fake_future = try io.concurrent(UploadServer.serve, .{ &fake, io });
+    defer fake_future.cancel(io);
+
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/x", .{fake.listener.socket.address.getPort()});
+    var client = dusty.Client.init(std.testing.allocator, io, .{});
+    defer client.deinit();
+
+    var up = try client.upload(url, .{ .trailer_names = &.{"X-A"} });
+    try up.writer.writeAll("hello");
+    var trailers = try dusty.Headers.init(std.testing.allocator, 1);
+    defer trailers.deinit(std.testing.allocator);
+    try trailers.put("X-A", "1\r\nX-B: 2");
+    try std.testing.expectError(error.InvalidHeaderValue, up.finish(&trailers));
+    try std.testing.expectEqual(@as(usize, 0), client.pool().idle_len);
+    try wait.waitFlag(io, "the peer saw the failed upload's connection end", &fake.done);
+    fake_future.await(io);
+}
+
 test "client: closeIdle closes idle pooled connections" {
     const io = std.testing.io;
     var server = dusty.Server(void).init(std.testing.allocator, io, .{ .listeners = loopback }, {});

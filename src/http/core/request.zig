@@ -751,35 +751,23 @@ pub const Request = struct {
 
         // The following chunk of code is from https://github.com/karlseguin/http.zig, see LICENSE for more details.
 
+        // Parameters come in any order (RFC 9110 §5.6.6); the boundary's
+        // characters hold no ';' or '"' (RFC 2046 §5.1.1).
         var boundary_buf: [72]u8 = undefined;
         const boundary = blk: {
-            const directive = (self.headers.get("Content-Type") orelse unreachable)["multipart/form-data".len..];
-            for (directive, 0..) |b, i| loop: {
-                if (b != ' ' and b != ';') {
-                    if (std.ascii.startsWithIgnoreCase(directive[i..], "boundary=")) {
-                        const raw_boundary = directive["boundary=".len + i ..];
-                        if (raw_boundary.len > 0 and raw_boundary.len <= 70) {
-                            boundary_buf[0] = '-';
-                            boundary_buf[1] = '-';
-                            if (raw_boundary[0] == '"') {
-                                if (raw_boundary.len > 2 and raw_boundary[raw_boundary.len - 1] == '"') {
-                                    // it's really -2, since we need to strip out the two quotes
-                                    // but buf is already at + 2, so they cancel out.
-                                    const end = raw_boundary.len;
-                                    @memcpy(boundary_buf[2..end], raw_boundary[1 .. raw_boundary.len - 1]);
-                                    break :blk boundary_buf[0..end];
-                                }
-                            } else {
-                                const end = 2 + raw_boundary.len;
-                                @memcpy(boundary_buf[2..end], raw_boundary);
-                                break :blk boundary_buf[0..end];
-                            }
-                        }
-                    }
-                    // not valid, break out of the loop so we can return
-                    // an error.InvalidMultiPartFormDataHeader
-                    break :loop;
+            const header = self.headers.get("Content-Type") orelse return error.InvalidMultiPartFormDataHeader;
+            var params = std.mem.splitScalar(u8, header, ';');
+            _ = params.first();
+            while (params.next()) |part| {
+                const pair = std.mem.trim(u8, part, " \t");
+                if (!std.ascii.startsWithIgnoreCase(pair, "boundary=")) continue;
+                var value = pair["boundary=".len..];
+                if (std.mem.startsWith(u8, value, "\"")) {
+                    if (value.len < 2 or value[value.len - 1] != '"') break;
+                    value = value[1 .. value.len - 1];
                 }
+                if (value.len == 0 or value.len > 70) break;
+                break :blk std.fmt.bufPrint(&boundary_buf, "--{s}", .{value}) catch unreachable; // 2 + 70 fit
             }
             return error.InvalidMultiPartFormDataHeader;
         };
@@ -1834,7 +1822,7 @@ test "Request.cookies: parse cookies from header" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    const raw_request = "GET /test HTTP/1.1\r\nCookie: session=abc123; user=john\r\n\r\n";
+    const raw_request = "GET /test HTTP/1.1\r\nCookie: session=abc123; user=john\r\nAccept: */*\r\ncookie: theme=dark\r\n\r\n";
     var reader = try fixedMessageReader(arena.allocator(), raw_request);
 
     var req: Request = .{
@@ -1853,6 +1841,7 @@ test "Request.cookies: parse cookies from header" {
     const cookies = req.cookies();
     try std.testing.expectEqualStrings("abc123", cookies.get("session").?);
     try std.testing.expectEqualStrings("john", cookies.get("user").?);
+    try std.testing.expectEqualStrings("dark", cookies.get("theme").?);
     try std.testing.expectEqual(null, cookies.get("missing"));
 }
 
@@ -2826,6 +2815,8 @@ test "Request.formData and multiFormData: parsed once, a failed parse leaves not
         max_count: usize = 32,
         want: ?anyerror = null,
         count: usize = 0,
+        /// False when the header is gone after the content type was read.
+        header: bool = true,
     };
     const rows = [_]Row{
         .{ .name = "form", .kind = .form, .content_type = "application/x-www-form-urlencoded", .body = "a=1&b=2", .count = 2 },
@@ -2838,6 +2829,11 @@ test "Request.formData and multiFormData: parsed once, a failed parse leaves not
         .{ .name = "multipart, junk before the first boundary", .kind = .multipart, .content_type = "multipart/form-data; boundary=b", .body = "junk--b\r\n", .want = error.InvalidMultiPartEncoding },
         .{ .name = "multipart, a later piece is bad", .kind = .multipart, .content_type = "multipart/form-data; boundary=b", .body = part ++ "x\"\r\n\r\n1\r\n--bjunk", .want = error.InvalidMultiPartEncoding },
         .{ .name = "multipart, no boundary", .kind = .multipart, .content_type = "multipart/form-data", .body = "x", .want = error.InvalidMultiPartFormDataHeader },
+        .{ .name = "multipart, boundary then another parameter", .kind = .multipart, .content_type = "multipart/form-data; boundary=b; charset=utf-8", .body = part ++ "x\"\r\n\r\n1\r\n--b--\r\n", .count = 1 },
+        .{ .name = "multipart, boundary after another parameter", .kind = .multipart, .content_type = "multipart/form-data; charset=utf-8;BOUNDARY=b ", .body = part ++ "x\"\r\n\r\n1\r\n--b--\r\n", .count = 1 },
+        .{ .name = "multipart, quoted boundary then another parameter", .kind = .multipart, .content_type = "multipart/form-data; boundary=\"b\"; charset=utf-8", .body = part ++ "x\"\r\n\r\n1\r\n--b--\r\n", .count = 1 },
+        .{ .name = "multipart, unterminated quote", .kind = .multipart, .content_type = "multipart/form-data; boundary=\"b", .body = "x", .want = error.InvalidMultiPartFormDataHeader },
+        .{ .name = "multipart, no header", .kind = .multipart, .content_type = "multipart/form-data; boundary=b", .body = "x", .header = false, .want = error.InvalidMultiPartFormDataHeader },
         .{ .name = "multipart, not multipart", .kind = .multipart, .content_type = "application/json", .body = "x", .want = error.NotMultipartForm },
     };
     for (rows) |row| {
@@ -2849,6 +2845,7 @@ test "Request.formData and multiFormData: parsed once, a failed parse leaves not
         req.headers = try http.Headers.init(arena.allocator(), 4);
         try req.headers.put("content-type", row.content_type);
         req._applyEntityHeaders();
+        if (!row.header) _ = req.headers.remove("content-type");
         req._config.max_form_count = row.max_count;
         req._config.max_multiform_count = row.max_count;
         // Twice: a failure repeats from scratch, a success is the same map.
