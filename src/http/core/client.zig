@@ -1715,7 +1715,11 @@ const UploadImpl = struct {
         const client = self.client;
         const conn = self.conn;
         defer client.allocator.destroy(self);
-        errdefer conn.pool.release(conn);
+        // Any failure leaves the request half written or half answered.
+        errdefer {
+            conn.closing = true;
+            conn.pool.release(conn);
+        }
         self.w.flush() catch return self.writeError();
         conn.writer.writeAll("0\r\n") catch |err| return self.fail(err);
         if (trailers) |t| {
@@ -1727,15 +1731,9 @@ const UploadImpl = struct {
             }
         }
         conn.writer.writeAll("\r\n") catch |err| return self.fail(err);
-        conn.flush() catch |err| {
-            conn.closing = true;
-            return err;
-        };
+        try conn.flush();
         const deadline: Deadline = .init(client.io, self.timeout);
-        deadline.run(Connection.parseHead, .{conn}) catch |err| {
-            conn.closing = true;
-            return err;
-        };
+        try deadline.run(Connection.parseHead, .{conn});
         return .{
             .arena = conn.arena.allocator(),
             .parser = &conn.parser,
