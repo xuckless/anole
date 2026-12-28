@@ -11,6 +11,10 @@ breaking changes are listed anyway.
 - **BoringSSL ed9209cf** fixes CVE-2026-35189 (low): a crafted certificate made verification allocate memory quadratically. It affects TLS clients, and servers that verify client certificates.
 - Brotli 1.2.1 (CVE-2026-111497, in the decoder), lz4 1.11.1 (GHSA-mp7c-mfw2-9h8h, in partial block decoding) and SQLite 3.55.0 (CVE-2026-119586, in the command-line shell) fix code Anole does not call.
 
+### Added
+
+- **`anole skill install [--project|--user] [--force]`** installs the agent skill the CLI carries into an existing project or into `$HOME`. A copy you have not edited is updated, an edited one is kept unless you give `--force`.
+
 ### Changed
 
 - HTTP/3 runs on ngtcp2 1.26.0 and nghttp3 1.19.0, with fixes to probe retransmission, path validation and closing a connection early in the handshake.
