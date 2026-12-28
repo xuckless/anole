@@ -11,7 +11,7 @@ that happens promptly.
 | --- | --- | --- |
 | zio | build.zig.zon | commit of the xuckless/zio fork, branch `anole` (for now `anole-diag`, see below) |
 | HTTP core (from dusty) | src/http/core | Anole code since 2026-10-20; see "The HTTP core" below |
-| HTTP/2 (codecs, core, server engine, client) | src/http/core/h2 | Anole code, translated from nghttp2 1.70.0; no nghttp2 dependency since M6 (the xuckless/nghttp2 fork stays up, not archived; its last pin was 0f8bc1c) |
+| HTTP/2 (codecs, core, server engine, client) | src/http/core/h2 | Anole code, translated from nghttp2 1.70.0, checked against master e167f9a4 (2026-12-13); no nghttp2 dependency since M6 (the xuckless/nghttp2 fork stays up, not archived; its last pin was 0f8bc1c) |
 | BoringSSL | build.zig.zon | upstream commit tarball, compiled by `build/boringssl.zig` |
 | ngtcp2 1.25.0 | build.zig.zon | commit of the xuckless/ngtcp2 fork, branch `anole` (git URL) |
 | nghttp3 1.18.0 | build.zig.zon | commit of the xuckless/nghttp3 fork, branch `anole` (tarball) |
@@ -87,9 +87,12 @@ Run it by hand with `GH_TOKEN=$(gh auth token) tools/advisories.py`.
      rule that the SSL calls under a connection's spin lock never allocate
      (BoringSSL's record buffers) rests on `SSLBuffer::EnsureCap` and `Clear`.
    - **HTTP/2 is Anole's own code** (`src/http/core/h2`), translated from
-     nghttp2 1.70.0 (attribution in THIRD_PARTY_NOTICES, licence in
-     `LICENSE.nghttp2`). There is no pin to bump: read nghttp2's release
-     notes and advisories for logic bugs the translation could share, and run
+     nghttp2 1.70.0, with the logic fixes up to master e167f9a4
+     (attribution in THIRD_PARTY_NOTICES, licence in `LICENSE.nghttp2`).
+     There is no pin to bump: read v1's lib/ changes since that commit (v1 is
+     still maintained beside nghttp2-v2, a rewrite), its release notes and
+     advisories for logic bugs the translation could share, move the commit
+     here, and run
      h2spec (147/147 over h2c and TLS). The differential tests replay what
      nghttp2 answered (`h2/testdata/vectors`, README there).
    - **ngtcp2** comes from the fork too: the tag, the release's generated

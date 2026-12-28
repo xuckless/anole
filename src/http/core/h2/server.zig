@@ -880,7 +880,7 @@ pub fn Engine(comptime Ctx: type) type {
                 }
                 // The total the core validated (fields.zig, which holds the
                 // DATA to it); no DATA came yet, so what is left is all. A
-                // plain CONNECT has none (RFC 9113 §8.5, fields.zig end).
+                // CONNECT has none (RFC 9113 §8.5, fields.zig end).
                 es.content_length = if (s.content_left >= 0) @intCast(s.content_left) else null;
                 if (end_stream) es.recv = .complete;
                 if (es.protocol.len > 0) {

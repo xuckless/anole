@@ -494,6 +494,35 @@ test "h2 client conn: no body for HEAD, 204 or 304, and content-length must add 
     try expectEqual(.no_error, t.rec.closeCode(11).?);
 }
 
+test "h2 client conn: a 2xx to CONNECT opens a tunnel, any other status is an ordinary response" {
+    const connect = [_]Field{ .{ .name = ":method", .value = "CONNECT" }, .{ .name = ":authority", .value = "a:443" } };
+    const trailer = [_]Field{.{ .name = "x-t", .value = "1" }};
+    const rows = [_]struct { status: []const u8, length: ?[]const u8, data: []const u8, trailers: bool, code: ErrorCode }{
+        .{ .status = "200", .length = null, .data = "abc", .trailers = false, .code = .no_error },
+        // A tunnel has no length (RFC 9110 §9.3.6) and no trailers.
+        .{ .status = "200", .length = "1", .data = "abc", .trailers = false, .code = .no_error },
+        .{ .status = "204", .length = null, .data = "abc", .trailers = false, .code = .no_error },
+        .{ .status = "200", .length = null, .data = "abc", .trailers = true, .code = .protocol_error },
+        .{ .status = "403", .length = "3", .data = "abc", .trailers = false, .code = .no_error },
+        .{ .status = "403", .length = "1", .data = "abc", .trailers = false, .code = .protocol_error },
+        .{ .status = "403", .length = null, .data = "abc", .trailers = true, .code = .no_error },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("status {s}, content-length {?s}, trailers {}\n", .{ row.status, row.length, row.trailers });
+        const t = try ready(.{});
+        defer t.destroy();
+        try t.c.submitData(try t.request(&connect, false), &.{"x"}, true);
+        _ = try t.drain();
+        var head: [2]Field = .{ .{ .name = ":status", .value = row.status }, .{ .name = "content-length", .value = row.length orelse "" } };
+        try t.head(1, &status("100"), false);
+        try t.head(1, head[0..if (row.length == null) 1 else 2], false);
+        try t.data(1, row.data, !row.trailers);
+        if (row.trailers) try t.head(1, &trailer, true);
+        try expectEqual(row.code, t.rec.closeCode(1).?);
+        try expect(t.c.goaway_sent == null);
+    }
+}
+
 test "h2 client conn: test_nghttp2_http_on_header's response cases: each malformed head resets its stream, charged to no budget" {
     const cases = [_][]const Field{
         &.{.{ .name = "x", .value = "y" }},
@@ -611,6 +640,19 @@ test "h2 client conn: what the server sends on a stream we reset is ignored" {
     // The ignored DATA's connection credit came back unannounced (below
     // half the window).
     try expectEqual(window, t.c.recv_window + @as(i32, @intCast(t.c.recv_unacked)));
+}
+
+test "h2 client conn: response heads racing our RST_STREAMs are charged to no budget" {
+    const t = try ready(.{ .limits = .{ .glitch_burst = 2, .glitch_rate = 0 } });
+    defer t.destroy();
+    for (0..10) |_| {
+        const s = try t.request(&get, true);
+        const id = s.id;
+        try t.c.reset(s, .cancel);
+        _ = try t.drain();
+        try t.head(id, &ok, true);
+    }
+    try expect(t.c.goaway_sent == null);
 }
 
 test "h2 client conn: a server's RST_STREAMs are charged to no budget" {

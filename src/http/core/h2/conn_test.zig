@@ -1228,6 +1228,22 @@ test "h2 conn: our INITIAL_WINDOW_SIZE applies at the ACK" {
     try expectFrames(try t.drain(), &.{goawayWith(.flow_control_error)});
 }
 
+test "h2 conn: an empty END_STREAM fits a window our SETTINGS made negative" {
+    const t = try T.create(testing.allocator, .{ .http2 = .{ .stream_window = 1000 } });
+    defer t.destroy();
+    t.rec.consume = false;
+    try t.feed(conn.client_magic);
+    try t.feed(try t.settings(&.{}));
+    try t.feed(try t.headers(1, &post, false));
+    try t.feed(try t.data(1, &(@as([2000]u8, @splat(1))), false));
+    try t.feed(try t.settingsAck());
+    try expectEqual(-1000, t.stream(1).recv_window);
+    _ = try t.drain();
+    try t.feed(try t.data(1, "", true));
+    try expectFrames(try t.drain(), &.{});
+    try expectEqual(streams_state.half_closed_remote, t.stream(1).state);
+}
+
 test "h2 conn: consumed batches WINDOW_UPDATE" {
     const t = try ready(.{ .http2 = .{ .stream_window = 1000, .connection_window = 65535 } });
     defer t.destroy();
@@ -2065,6 +2081,25 @@ test "h2 conn: on_headers_received" {
     try expectEqual(streams_state.half_closed_remote, t.stream(1).state);
     try expectError(error.ConnectionError, t.feed(try t.headers(1, &.{.{ .name = "x-t", .value = "1" }}, true)));
     try expectFrames(try t.drain(), &.{goawayWith(.stream_closed)});
+}
+
+test "h2 conn: HEADERS on a CONNECT stream reset it" {
+    // RFC 9113 §8.5: only DATA and stream management frames after the head.
+    const plain = [_]Field{ .{ .name = ":method", .value = "CONNECT" }, .{ .name = ":authority", .value = "a:443" } };
+    const extended = [_]Field{ .{ .name = ":method", .value = "CONNECT" }, .{ .name = ":protocol", .value = "websocket" }, .{ .name = ":scheme", .value = "https" }, .{ .name = ":path", .value = "/" }, .{ .name = ":authority", .value = "a" } };
+    for ([_][]const Field{ &plain, &extended }) |head| for ([_]bool{ false, true }) |answered| {
+        const t = try ready(.{ .http2 = .{ .enable_connect_protocol = true } });
+        defer t.destroy();
+        try t.feed(try t.headers(1, head, false));
+        if (answered) try t.c.submitHead(t.stream(1), 200, &.{}, false);
+        try t.feed(try t.data(1, "tunnel", false));
+        _ = try t.drain();
+        try t.feed(try t.headers(1, &.{.{ .name = "x-t", .value = "1" }}, true));
+        try expectFrames(try t.drain(), &.{rstWith(1, .protocol_error)});
+        // The block was decoded for the table: the connection goes on.
+        try t.feed(try t.headers(3, &get, true));
+        try expectEqual(streams_state.half_closed_remote, t.stream(3).state);
+    };
 }
 
 test "h2 conn: on_rst_stream_received" {
