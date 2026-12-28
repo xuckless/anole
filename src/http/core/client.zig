@@ -1601,7 +1601,7 @@ pub const ClientResponse = struct {
         // The buffer belongs to the caller, so a second reader starts empty
         // and whatever the first one had buffered is unreachable -- bytes off
         // the body, with nothing to say they went missing.
-        std.debug.assert(self._body_state != .reader_taken); // one body reader per response
+        if (self._body_state == .reader_taken) return error.BodyReaderTaken;
 
         // A message complete at the head has no body, whatever the coding
         // headers say -- a HEAD response, a 204, a Content-Length of zero.
@@ -3836,6 +3836,10 @@ test "ClientResponse.reader: streaming read" {
 
     n = try body_reader.interface.readSliceShort(&buf);
     try std.testing.expectEqualStrings("d", buf[0..n]);
+
+    // The one reader is taken, for both ways of asking.
+    try std.testing.expectError(error.BodyReaderTaken, response.reader(&read_buf));
+    try std.testing.expectError(error.BodyReaderTaken, response.body());
 }
 
 test "ClientResponse.reader: after body() returns cached data" {
