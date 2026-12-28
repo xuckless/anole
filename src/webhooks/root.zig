@@ -168,7 +168,7 @@ const EndpointRec = struct {
     created_ms: i64 = 0,
     updated_ms: i64 = 0,
 };
-const MessageRec = struct { id: []const u8, owner: []const u8 = "", type: []const u8, created_ms: i64 = 0, body: []const u8 };
+const MessageRec = struct { id: []const u8, owner: []const u8 = "", type: []const u8, created_ms: i64 = 0, body: []const u8, enqueued: bool = true };
 const AttemptRec = struct {
     message_id: []const u8,
     endpoint_id: []const u8,
@@ -366,22 +366,22 @@ pub const Client = struct {
             if (event.id) |i| if (std.mem.startsWith(u8, i, "msg_") and i.len <= 64 and validType(i)) break :blk i;
             break :blk try c.arena.dupe(u8, sign.newMessageId(self.io, now, &id_buf));
         };
-        const rec: MessageRec = .{ .id = id, .owner = event.owner, .type = event.type, .created_ms = now, .body = body };
+        var rec: MessageRec = .{ .id = id, .owner = event.owner, .type = event.type, .created_ms = now, .body = body, .enqueued = false };
         const rec_json = toJson(c.arena, rec) catch return error.OutOfMemory;
-        if (try self.store.msgPut(c, id, event.owner, event.id, now, rec_json)) |old| {
-            // A retry of a publish that failed after msgPut committed must
-            // still enqueue: delivery jobs carry a unique key per
-            // (message, endpoint), so re-running is safe and duplicates
-            // insert nothing.
-            const o = try parse(MessageRec, c.arena, old);
-            const targets = try self.matching(c, o.owner, o.type, event.endpoint);
-            const n = try self.enqueueDeliveries(tx, c, o.id, targets);
-            return .{ .message_id = o.id, .deliveries = n, .duplicate = true };
+        const old = try self.store.msgPut(c, id, event.owner, event.id, now, rec_json);
+        if (old) |stored| {
+            rec = try parse(MessageRec, c.arena, stored);
+            if (rec.enqueued) return .{ .message_id = rec.id, .deliveries = 0, .duplicate = true };
+            // The enqueue never finished. Delivery jobs carry a unique key
+            // per (message, endpoint), so running it again is safe.
         }
-
-        const targets = try self.matching(c, event.owner, event.type, event.endpoint);
-        const n = try self.enqueueDeliveries(tx, c, id, targets);
-        return .{ .message_id = id, .deliveries = n, .duplicate = false };
+        const targets = try self.matching(c, rec.owner, rec.type, event.endpoint);
+        const n = try self.enqueueDeliveries(tx, c, rec.id, targets);
+        // In the caller's transaction, if any: a rollback undoes the mark
+        // with the jobs.
+        rec.enqueued = true;
+        try self.store.msgSet(tx, c, rec.id, toJson(c.arena, rec) catch return error.OutOfMemory);
+        return .{ .message_id = rec.id, .deliveries = n, .duplicate = old != null };
     }
 
     fn matching(self: *Client, c: anytype, owner: []const u8, ty: []const u8, only: ?[]const u8) Error![]const []const u8 {
