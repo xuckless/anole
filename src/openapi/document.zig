@@ -493,44 +493,36 @@ fn responseNode(a: Allocator, r: Operation.Response, error_format: root.ErrorFor
 }
 
 /// The `security` of a route: the schemes its middleware requires, each
-/// carrying only the roles of the middleware that required it.
+/// carrying the roles of the middleware that required it and of those
+/// that declare roles without security of their own.
 fn securityNode(a: Allocator, e: Entry) !?Node {
     var declared: std.ArrayList([]const u8) = .empty;
-    var required: std.ArrayList([]const u8) = .empty;
-    var required_roles: std.ArrayList(std.ArrayList([]const u8)) = .empty;
+    var required: std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged(void)) = .empty;
+    var shared: std.ArrayList([]const u8) = .empty;
     var any_security = false;
     for (e.middleware) |info| {
         for (info.schemes) |sc| try declared.append(a, sc.name);
-        const sec = info.security orelse continue;
+        const sec = info.security orelse {
+            try shared.appendSlice(a, info.roles);
+            continue;
+        };
         any_security = true;
         const wanted: []const []const u8 = switch (sec) {
             .any => declared.items,
             .schemes => |s| s,
         };
         for (wanted) |name| {
-            var slot: ?usize = null;
-            for (required.items, 0..) |q, idx| if (std.mem.eql(u8, q, name)) {
-                slot = idx;
-            };
-            const idx = slot orelse blk: {
-                try required.append(a, name);
-                try required_roles.append(a, .empty);
-                break :blk required.items.len - 1;
-            };
-            for (info.roles) |r| {
-                var dup = false;
-                for (required_roles.items[idx].items) |have| if (std.mem.eql(u8, have, r)) {
-                    dup = true;
-                };
-                if (!dup) try required_roles.items[idx].append(a, r);
-            }
+            const slot = try required.getOrPut(a, name);
+            if (!slot.found_existing) slot.value_ptr.* = .empty;
+            for (info.roles) |r| try slot.value_ptr.put(a, r, {});
         }
     }
     if (!any_security) return null;
     var alts: std.ArrayList(Node) = .empty;
-    for (required.items, required_roles.items) |name, roles| {
+    for (required.keys(), required.values()) |name, *roles| {
+        for (shared.items) |r| try roles.put(a, r, {});
         var rs: std.ArrayList(Node) = .empty;
-        for (roles.items) |r| try rs.append(a, str(r));
+        for (roles.keys()) |r| try rs.append(a, str(r));
         try alts.append(a, .{ .object = try a.dupe(Member, &.{.{ .key = name, .value = .{ .array = rs.items } }}) });
     }
     return .{ .array = alts.items };
