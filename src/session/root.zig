@@ -179,6 +179,9 @@ pub const MemoryStore = struct {
             if (e.expires > t) break;
             self.removeLocked(e);
         }
+        // Below capacity again: warn anew on the next fill, so ongoing
+        // eviction is not silent after the first warning.
+        if (self.entries.count() < self.max_entries) self.warned_full = false;
     }
 
     /// `e` was just written: to the front, with its new expiry.
@@ -454,14 +457,23 @@ pub const Middleware = struct {
             if (raw.len != 22) return error.InvalidSessionId;
             const data = (try store.load(req.arena, raw)) orelse return;
             id.* = raw;
-            try deserialize(&req.session, data);
+            deserialize(&req.session, data) catch |err| {
+                // Corrupt stored bytes: no partial session, and no id to
+                // write the partial state back under.
+                req.session.clear();
+                id.* = null;
+                return err;
+            };
         } else {
             const sealed = try decodeBase64(req.arena, raw);
             const plain = try open(req.arena, self.key, self.config.cookie_name, sealed);
             if (plain.len < 8) return error.InvalidSession;
             const expires = std.mem.readInt(i64, plain[0..8], .little);
             if (expires <= std.Io.Clock.real.now(req.io).toSeconds()) return error.SessionExpired;
-            try deserialize(&req.session, plain[8..]);
+            deserialize(&req.session, plain[8..]) catch |err| {
+                req.session.clear();
+                return err;
+            };
         }
         req.session.modified = false;
     }
@@ -545,9 +557,11 @@ pub fn keyFromBase64(text: []const u8) error{InvalidSessionKey}![key_length]u8 {
         const len = d.calcSizeForSlice(trimmed) catch continue;
         if (len != key_length) continue;
         d.decode(&key, trimmed) catch continue;
-        if (std.mem.allEqual(u8, &key, 0)) return error.InvalidSessionKey;
+        if (std.mem.allEqual(u8, &key, 0)) break;
         return key;
     }
+    // Never the text: it is a secret, or close to one.
+    log.warn("anole.session: the session key is not 32 bytes of base64 (all zeros is refused); `openssl rand -base64 32` makes one", .{});
     return error.InvalidSessionKey;
 }
 
@@ -643,6 +657,10 @@ test "keyFromBase64: 32 bytes in any base64 alphabet, nothing else" {
     var padded: [70]u8 = undefined;
     const spaced = try std.fmt.bufPrint(&padded, " {s}\n", .{std.base64.standard.Encoder.encode(&buf, &raw)});
     try std.testing.expectEqualSlices(u8, &raw, &(try keyFromBase64(spaced)));
+    // Its warnings are expected here.
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
     try std.testing.expectError(error.InvalidSessionKey, keyFromBase64(""));
     try std.testing.expectError(error.InvalidSessionKey, keyFromBase64("c2hvcnQ="));
     try std.testing.expectError(error.InvalidSessionKey, keyFromBase64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="));

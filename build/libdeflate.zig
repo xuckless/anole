@@ -1,4 +1,4 @@
-//! ebiggers/libdeflate 1.26 (release tag tarball, MIT): the compressor only,
+//! ebiggers/libdeflate 1.27 (release tag tarball, MIT): the compressor only,
 //! for buffered gzip responses (`-Dlibdeflate`). zlib-ng stays for streamed
 //! bodies, decompression and WebSocket permessage-deflate.
 //!

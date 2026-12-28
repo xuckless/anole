@@ -622,8 +622,7 @@ pub const Client = struct {
         const Thunk = struct {
             fn call(context: ?*anyopaque, msg: *Msg) anyerror!void {
                 if (comptime params.len == 1) return handler(msg);
-                const App = @typeInfo(params[0].?).pointer.child;
-                const app: *App = @ptrCast(@alignCast(context.?));
+                const app: @TypeOf(appOf(server)) = @ptrCast(@alignCast(context.?));
                 return handler(app, msg);
             }
         };
@@ -660,10 +659,11 @@ pub const Client = struct {
         return c;
     }
 
-    fn appOf(server: anytype) *anyopaque {
+    /// The server's state, as its own pointer type.
+    fn appOf(server: anytype) if (@hasField(@typeInfo(@TypeOf(server)).pointer.child, "server")) @TypeOf(server.server.ctx) else @TypeOf(server.ctx) {
         const T = @typeInfo(@TypeOf(server)).pointer.child;
-        if (comptime @hasField(T, "server")) return @ptrCast(server.server.ctx);
-        return @ptrCast(server.ctx);
+        if (comptime @hasField(T, "server")) return server.server.ctx;
+        return server.ctx;
     }
 };
 
@@ -724,4 +724,18 @@ test "parseBrokers: plain lists, Heroku's URL form, and the TLS schemes" {
     const d = try parseBrokers(arena_state.allocator(), "kafka://solo");
     try std.testing.expect(!d.tls);
     try std.testing.expectEqualStrings("solo", d.list[0]);
+}
+
+test "kafka: consume compiles, with the server's state and without" {
+    const Server = @import("../root.zig").Server;
+    const State = struct {};
+    const H = struct {
+        fn msg(_: *Msg) !void {}
+        fn stated(_: *State, _: *Msg) !void {}
+        fn probe(app: *Server(State), c: *Client) !void {
+            try c.consume(app, .{ .group = "g", .topics = &.{"t"} }, msg);
+            try c.consume(app, .{ .group = "g", .topics = &.{"t"} }, stated);
+        }
+    };
+    _ = &H.probe;
 }

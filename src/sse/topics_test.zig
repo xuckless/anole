@@ -303,6 +303,20 @@ test "sse: a resume over max_per_resume is a gap" {
     try std.testing.expect(std.mem.indexOf(u8, Harness.text(f), "data: x") == null);
 }
 
+test "sse: last=N over a replay cap keeps the newest events that fit" {
+    // Each event's cost against the byte cap is well over 10 and under 100.
+    const data = [_][]const u8{ "data: e0", "data: e1", "data: e2", "data: e3", "data: e4" };
+    for ([_]Topics.Options{ .{ .replay = .{ .max_per_resume = 2 } }, .{ .max_queued_bytes = 100 } }) |options| {
+        const h = try Harness.init(options);
+        defer h.deinit();
+        _ = try h.add(&.{"t"}, null);
+        for (data) |line| _ = try h.hub.publish("t", .{ .data = line[6..] });
+        const f = try h.add2(&.{"t"}, 5);
+        try Harness.waitText(f, data[4]);
+        try std.testing.expect(std.mem.indexOf(u8, Harness.text(f), data[0]) == null);
+    }
+}
+
 test "sse: a topic outlives its last member by max_age; after the sweep a resume is a gap" {
     const h = try Harness.init(.{ .replay = .{ .max_age = .fromSeconds(60) } });
     defer h.deinit();

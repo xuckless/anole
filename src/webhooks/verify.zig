@@ -149,10 +149,11 @@ pub const Verify = struct {
         if (self.options.dedup == .none) return next.call();
         const key = dedup.keyOf(@tagName(self.options.preset), id);
         const at = self.nowMs();
+        var token: dedup.Token = 0;
         const claim: dedup.Claim = switch (self.options.dedup) {
             .none => unreachable,
-            .memory => self.memory.?.claim(key, pending_ms, at),
-            .redis => |r| (dedup.Redis{ .options = r }).claim(req, key, pending_ms),
+            .memory => self.memory.?.claim(key, pending_ms, at, &token),
+            .redis => |r| (dedup.Redis{ .options = r }).claim(self.io, req, key, pending_ms, &token),
         } catch {
             switch (self.options.on_store_error) {
                 .reject => {
@@ -181,28 +182,34 @@ pub const Verify = struct {
             .new => {},
         }
         next.call() catch |err| {
-            self.release(req, key);
+            self.release(req, key, token);
             return err;
         };
         const code = @backingInt(res.status);
-        if (code >= 200 and code < 300) self.markDone(req, key, self.nowMs()) else self.release(req, key);
+        if (code >= 200 and code < 300) self.markDone(req, key, token, self.nowMs()) else self.release(req, key, token);
     }
 
     const pending_ms: i64 = 5 * 60 * 1000;
 
-    fn markDone(self: *Verify, req: *dusty.Request, key: u128, at: i64) void {
+    fn markDone(self: *Verify, req: *dusty.Request, key: u128, token: dedup.Token, at: i64) void {
         switch (self.options.dedup) {
             .none => {},
-            .memory => self.memory.?.markDone(key, at),
-            .redis => |r| (dedup.Redis{ .options = r }).markDone(req, key),
+            .memory => self.memory.?.markDone(key, token, at),
+            // The handler already ran; a failed store can't change the answer.
+            // Log it: the key stays pending until expiry and a retry may reprocess.
+            .redis => |r| (dedup.Redis{ .options = r }).markDone(req, key, token) catch {
+                log.warn("webhook duplicate store: markDone failed, delivery may be reprocessed", .{});
+            },
         }
     }
 
-    fn release(self: *Verify, req: *dusty.Request, key: u128) void {
+    fn release(self: *Verify, req: *dusty.Request, key: u128, token: dedup.Token) void {
         switch (self.options.dedup) {
             .none => {},
-            .memory => self.memory.?.release(key),
-            .redis => |r| (dedup.Redis{ .options = r }).release(req, key),
+            .memory => self.memory.?.release(key, token),
+            .redis => |r| (dedup.Redis{ .options = r }).release(req, key, token) catch {
+                log.warn("webhook duplicate store: release failed, key stays pending until expiry", .{});
+            },
         }
     }
 

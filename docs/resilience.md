@@ -24,6 +24,10 @@ retry throttling, and circuit breakers. It is in every build.
   for twice as long, up to 60 s. An open breaker fails a call at once, without
   touching the network.
 
+`Breakers` keeps one breaker per key. Call `release()` once you are done
+with what `get` returned: a breaker not released is never evicted, so the
+set can grow past `max_entries`.
+
 Transitions are logged (opening at warn, half-open and closed at info) and
 counted: `anole_breaker_state{client,target}` (0 closed, 1 half-open, 2 open),
 `anole_breaker_opened_total`, `anole_breaker_rejected_total`,

@@ -293,7 +293,7 @@ test "run: a scripted session over pipes quits on /quit" {
     const to_server = try sys.pipe();
     defer for ([_]sys.fd_t{ tty_in[0], tty_in[1], tty_out[0], tty_out[1], to_client[0], to_client[1], to_server[0], to_server[1] }) |fd| sys.close(fd);
 
-    try sys.writeAll(to_client[1], "{\"t\":\"hello\",\"proto\":1,\"app\":{\"name\":\"api\",\"pid\":9,\"environment\":\"development\"},\"allow\":{\"reload\":true}}\n");
+    try sys.writeAll(to_client[1], "{\"t\":\"hello\",\"proto\":1,\"app\":{\"name\":\"api\",\"pid\":9,\"environment\":\"development\"},\"allow\":{\"reload\":true},\"supervisor\":{\"kind\":\"none\"}}\n");
     var conn = client.Conn.init(gpa, to_client[0], to_server[1]);
     defer conn.deinit();
     try conn.handshake("test", 200, sys.monotonicMs);

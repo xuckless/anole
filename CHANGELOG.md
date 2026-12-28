@@ -3,6 +3,62 @@
 All notable changes to Anole. Before 1.0 there is no API stability promise;
 breaking changes are listed anyway.
 
+## 0.7.2 (2026-12-28)
+
+Bug fixes and dependency updates, with three low-severity fixes in bundled libraries. A few Zig APIs and checks changed (see Changed); the C ABI did not.
+
+### Security
+
+- **zstd 1.6.0** fixes CVE-2026-124851 (low): a crafted frame made streaming decompression return up to 64 KiB of earlier buffer contents. Anole stream-decodes zstd in request bodies, client responses and Kafka batches.
+- **BoringSSL ed9209cf** fixes CVE-2026-35189 (low): a crafted certificate made verification allocate memory quadratically. It affects TLS clients, and servers that verify client certificates.
+- Brotli 1.2.1 (CVE-2026-111497, in the decoder), lz4 1.11.1 (GHSA-mp7c-mfw2-9h8h, in partial block decoding) and SQLite 3.55.0 (CVE-2026-119586, in the command-line shell) fix code Anole does not call.
+
+### Added
+
+- **`anole skill install [--project|--user] [--force]`** installs the agent skill the CLI carries into an existing project or into `$HOME`. A copy you have not edited is updated, an edited one is kept unless you give `--force`.
+
+### Changed
+
+- HTTP/3 runs on ngtcp2 1.26.0 and nghttp3 1.19.0, with fixes to probe retransmission, path validation and closing a connection early in the handshake.
+- Also updated: libdeflate 1.27, hiredis 1.5.1, upb from protobuf 37.0.
+- **`http.Params` is a list in the order the names came** (dusty #316): `params.map` is `params.entries`, with `params.put`; `get`, `getInt`, `getFloat`, `count` and `iterator` are as before.
+- **`resilience.Breakers.get` holds the breaker until `breaker.release()`**: a breaker could be evicted and freed before the caller's first `allow`. Code that never releases still works, but those breakers are never evicted.
+- **HTTP/2 and HTTP/3 refuse an authority that is not `host[:port]`**, whether it comes as `:authority` or `Host`, as HTTP/1.1 does since 0.7.1.
+- **Present but malformed JWT dates and key IDs are refused** instead of skipping their check; an empty `sub` counts as missing. Fractional dates are floored.
+- **Registering a metric name again with another kind, labels or buckets panics at setup** instead of mixing the series.
+- `translate-c` and `arocc`, which generate the C bindings at build time, come from mirrors on GitHub: a build no longer needs codeberg.org.
+
+### Fixed
+
+- **HTTP/2: HEADERS after the head of a CONNECT stream reset it** (PROTOCOL_ERROR; RFC 9113 §8.5), as nghttp2 1.71 does; they were taken as trailers. In the client, a 2xx answer to CONNECT, 204 included, opens a tunnel without a length, and any other answer keeps its `content-length` check.
+- **A WebSocket over HTTP/2 whose CONNECT carries a `content-length` works**: the length is ignored, as for a plain CONNECT; its first bytes past it used to reset the stream.
+- **HTTP/2 field checks follow nghttp2 1.71**: an uppercase letter anywhere in a field name is malformed even after another bad byte, and a `host` in request trailers is dropped instead of checked (two used to reset the stream).
+- **HTTP/2: DATA frames that hold only padding count toward the empty-frame budget**, as nghttp2 1.71 counts them.
+- **HTTP/2 with `stream_window` under 65535: a body sent before the peer saw our SETTINGS can end with an empty DATA frame**; that frame used to close the connection with FLOW_CONTROL_ERROR.
+- **The HTTP/2 client no longer charges responses that cross its own RST_STREAM to the peer's glitch budget**: cancelling calls faster than about 330/s for long enough ended the connection.
+- **A handler that streams a bad request body answers 400 or 413** (dusty #283, #314): returning the reader's `ReadFailed` used to drop the connection with no answer.
+- **Form errors are the client's** (dusty #346): `formData` and `multiFormData` on another content type are a 415 and a form that does not parse a 400, not a 500. A multipart `boundary` may be in any parameter position.
+- **`error.NotFound` after a response has started aborts it** (dusty #345) instead of ending it as if it were complete.
+- **A request body streams into a writer with no buffer** (dusty #341), such as `res.stream(&.{})`: it failed an assertion.
+- **Several `Cookie` headers over HTTP/1.1 are all read**, joined as over HTTP/2 and HTTP/3.
+- **HTTP client:** a second `ClientResponse.reader()` is `error.BodyReaderTaken`, not an assertion, and an upload that fails to finish no longer returns its connection to the pool.
+- **Circuit breaker:** two failed probes are one step of backoff, and a lost race admits no extra probe.
+- **`watch.handle` and JetStream's `consume` compile again**: since Zig 0.17 any call to them was a compile error.
+- **A job, Kafka, NATS or watch handler that asks for another state type than the server's is a compile error.** It compiled, and read the state's memory as the other type. A job handler with a wrong signature gets a message that says what it takes.
+- **CLI:** `anole new -h` prints the help instead of making a project named `-h`, and an unknown option is named.
+- A session key that `keyFromBase64` refuses logs the format it expects, never the value.
+- **HTTP/3:** after a client's address changed (a NAT rebinding), the server could hold back the check of the new address until its earlier packets were acknowledged. It now goes out first (xuckless/ngtcp2 patch).
+- **WebSocket:** a frame length in a longer form than it needs is refused with 1002 (RFC 6455 5.2).
+- **gRPC and Connect:** a response whose end or status cannot be written is reset instead of looking complete.
+- **Response cache:** every `Cache-Control` and `Vary` header of a response counts, not only the first.
+- **Webhooks:** publishing an event again after a failed first attempt delivers it; a handler that overran its claim no longer releases the next one's; a delivery no longer turns a disabled endpoint back on.
+- **Jobs and cron:** a drain passes cancellation on, `.once` finds the true latest missed tick, and weekday ranges that wrap or name day 7 (`sat-sun`, `1-7/2`) cover the right days.
+- **SSE:** `join` with `last` replays only the topic joined, the newest events that fit; more than 64 heartbeats due at once are all sent.
+- **Configuration:** a missing environment is an error message, not a panic; a number too large for its float field is refused; `0x50` in a variable is an error, not 80; `KEY= #comment` is empty.
+- **Connectors:** malformed MongoDB and Kafka messages are errors, not panics; a malformed port is no longer replaced by the default one; Redis login errors are not retried; S3 signs a header given twice and long queries correctly; SMTP LOGIN follows the server's prompts.
+- **OpenAPI:** operation IDs are unique, and each security scheme lists the roles its own middleware asks for.
+- **Logging:** secrets whose name ends in a digit (`password1`) are redacted, and text cut to length stays valid UTF-8.
+
 ## 0.7.1 (2026-12-28)
 
 A security release: please upgrade. It bounds what a peer can make the HTTP/1.1, HTTP/2 and raw TCP servers hold or read, judges request heads as strictly as RFC 9112 asks, and carries the bug fixes made since 0.7.0. No API or C ABI change.

@@ -175,17 +175,30 @@ pub const Signer = struct {
         try w.writeAll("\n");
         try writeQueryTo(&w, req.query);
         try w.writeAll("\n");
+        // Duplicate names (sorted adjacent) combine into one canonical
+        // line, values comma-joined, and appear once in SignedHeaders.
+        var signed_buf: [1024]u8 = undefined;
+        var sw: std.Io.Writer = .fixed(&signed_buf);
+        var prev_name: ?[]const u8 = null;
         for (order[0..n]) |i| {
-            try w.writeLower(list[i][0]);
-            try w.writeAll(":");
+            const dup = prev_name != null and std.ascii.eqlIgnoreCase(prev_name.?, list[i][0]);
+            if (dup) {
+                try w.writeAll(",");
+            } else {
+                if (prev_name != null) {
+                    try w.writeAll("\n");
+                    sw.writeByte(';') catch return error.NoSpace;
+                }
+                for (list[i][0]) |ch| sw.writeByte(std.ascii.toLower(ch)) catch return error.NoSpace;
+                try w.writeLower(list[i][0]);
+                try w.writeAll(":");
+            }
             try w.writeTrimmed(list[i][1]);
-            try w.writeAll("\n");
+            prev_name = list[i][0];
         }
         try w.writeAll("\n");
-        for (order[0..n], 0..) |i, k| {
-            if (k > 0) try w.writeAll(";");
-            try w.writeLower(list[i][0]);
-        }
+        try w.writeAll("\n");
+        try w.writeAll(sw.buffered());
         try w.writeAll("\n");
         try w.writeAll(payload);
         var canonical: [32]u8 = undefined;
@@ -199,12 +212,7 @@ pub const Signer = struct {
         // Authorization: Credential, SignedHeaders and Signature.
         var auth: [1024]u8 = undefined;
         var aw: std.Io.Writer = .fixed(&auth);
-        aw.print("{s} Credential={s}/{s}/{s}/{s}/aws4_request, SignedHeaders=", .{ algorithm, keys.access_key_id, stamp.date(), s.region, s.service }) catch return error.NoSpace;
-        for (order[0..n], 0..) |i, k| {
-            if (k > 0) aw.writeByte(';') catch return error.NoSpace;
-            for (list[i][0]) |ch| aw.writeByte(std.ascii.toLower(ch)) catch return error.NoSpace;
-        }
-        aw.print(", Signature={x}", .{&sig}) catch return error.NoSpace;
+        aw.print("{s} Credential={s}/{s}/{s}/{s}/aws4_request, SignedHeaders={s}, Signature={x}", .{ algorithm, keys.access_key_id, stamp.date(), s.region, s.service, sw.buffered(), &sig }) catch return error.NoSpace;
         try headers.addCopy("Authorization", aw.buffered());
     }
 
@@ -429,13 +437,17 @@ fn pairLess(_: void, a: Pair, b: Pair) bool {
 /// name and then value, an empty value keeping its `=`. Sorting is by the
 /// raw bytes, which orders the same as the encoded ones for the names S3
 /// uses.
-pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
-    if (query.len == 0) return;
-    var sorted: [max_query + 8]Pair = undefined;
+fn sortedQuery(query: []const Pair, sorted: []Pair) error{TooManyHeaders}![]Pair {
     if (query.len > sorted.len) return error.TooManyHeaders;
     @memcpy(sorted[0..query.len], query);
     std.sort.insertion(Pair, sorted[0..query.len], {}, pairLess);
-    for (sorted[0..query.len], 0..) |p, i| {
+    return sorted[0..query.len];
+}
+
+pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
+    if (query.len == 0) return;
+    var sorted: [max_query + 8]Pair = undefined;
+    for (try sortedQuery(query, &sorted), 0..) |p, i| {
         if (i > 0) try w.writeByte('&');
         try uriEncode(w, p[0], false);
         try w.writeByte('=');
@@ -443,12 +455,30 @@ pub fn writeQuery(w: *std.Io.Writer, query: []const Pair) !void {
     }
 }
 
-fn writeQueryTo(hw: *HashWriter, query: []const Pair) !void {
+/// Streams the canonical query into the hash in bounded chunks, so a long
+/// query (a huge uploadId, say) signs instead of failing with `NoSpace`.
+fn writeQueryTo(hw: *HashWriter, query: []const Pair) error{ TooManyHeaders, NoSpace }!void {
     if (query.len == 0) return;
-    var buf: [4096]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    writeQuery(&w, query) catch return error.NoSpace;
-    try hw.writeAll(w.buffered());
+    var sorted: [max_query + 8]Pair = undefined;
+    var buf: [1024]u8 = undefined;
+    const encode = struct {
+        fn one(h: *HashWriter, b: []u8, bytes: []const u8) error{NoSpace}!void {
+            var at: usize = 0;
+            while (at < bytes.len) {
+                const chunk = bytes[at..][0..@min(340, bytes.len - at)];
+                var w: std.Io.Writer = .fixed(b);
+                uriEncode(&w, chunk, false) catch return error.NoSpace;
+                h.writeAll(w.buffered()) catch return error.NoSpace;
+                at += chunk.len;
+            }
+        }
+    }.one;
+    for (try sortedQuery(query, &sorted), 0..) |p, i| {
+        if (i > 0) try hw.writeAll("&");
+        try encode(hw, &buf, p[0]);
+        try hw.writeAll("=");
+        try encode(hw, &buf, p[1]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +602,15 @@ test "sigv4: header values are trimmed and inner blanks collapsed; user-agent is
     try s.sign(example_keys, example_time, req, &b);
     try testing.expectEqualStrings(authSignature(&a), authSignature(&b));
     try testing.expect(std.mem.indexOf(u8, a.get("Authorization").?, "user-agent") == null);
+}
+
+test "sigv4: a header given twice is named once in SignedHeaders" {
+    var s: Signer = .init("us-east-1");
+    var h: HeaderList = .{};
+    try h.add("x-amz-meta-note", "one");
+    try h.add("X-Amz-Meta-Note", "two");
+    try s.sign(example_keys, example_time, .{ .method = "PUT", .host = "h", .canonical_uri = "/k", .payload_hash = .unsigned }, &h);
+    try testing.expect(std.mem.indexOf(u8, h.get("Authorization").?, "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-meta-note,") != null);
 }
 
 test "sigv4: a signer reused across a UTC day boundary signs with the new day's key" {

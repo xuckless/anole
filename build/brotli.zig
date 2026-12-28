@@ -1,4 +1,4 @@
-//! google/brotli 1.2.0 (release tarball, MIT): the C library's common,
+//! google/brotli 1.2.1 (release tarball, MIT): the C library's common,
 //! encoder and decoder sources (c/common, c/enc, c/dec), static tables
 //! built at compile time (BROTLI_STATIC_INIT_NONE, the default), no CLI and
 //! no C++ lazy initializer (c/enc/static_init_lazy.cc).

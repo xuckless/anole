@@ -135,7 +135,8 @@ pub const Static = struct {
                 // A leading `//` would make the Location another host.
                 const path = std.mem.trimStart(u8, url_path, "/");
                 res.status = .moved_permanently;
-                try res.header("Location", try std.fmt.allocPrint(req.arena, "/{s}/{s}", .{ path, query }));
+                const slash = if (path.len > 0) "/" else "";
+                try res.header("Location", try std.fmt.allocPrint(req.arena, "/{s}{s}{s}", .{ path, slash, query }));
                 return true;
             }
             served = if (sub_path.len == 0)

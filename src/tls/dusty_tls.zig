@@ -1022,6 +1022,19 @@ const server_tls12_ciphers =
     "[ECDHE-RSA-AES128-GCM-SHA256|ECDHE-RSA-CHACHA20-POLY1305]:" ++
     "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384";
 
+/// The client's order of key-exchange groups decides, over TCP and QUIC.
+/// With BoringSSL's default the server's first group wins, and a client that
+/// sent a key for another one starts over (HelloRetryRequest): one more round
+/// trip, and over QUIC a compatible change to version 2 that cannot complete.
+pub fn preferClientGroups(ctx_any: *anyopaque) error{TlsFailure}!void {
+    const ctx: *c.SSL_CTX = @ptrCast(ctx_any);
+    // BoringSSL's own list (DefaultSupportedGroupIds, ssl/ssl_key_share.cc).
+    const groups = [_]u16{ c.SSL_GROUP_X25519_MLKEM768, c.SSL_GROUP_X25519, c.SSL_GROUP_SECP256R1, c.SSL_GROUP_SECP384R1 };
+    const equal: u32 = c.SSL_GROUP_FLAG_EQUAL_PREFERENCE_WITH_NEXT;
+    const flags = [_]u32{ equal, equal, equal, 0 };
+    if (c.SSL_CTX_set1_group_ids_with_flags(ctx, &groups, &flags, groups.len) != 1) return error.TlsFailure;
+}
+
 fn newServerCtx() !*c.SSL_CTX {
     const ctx = c.SSL_CTX_new(c.TLS_method()) orelse return error.OutOfMemory;
     errdefer c.SSL_CTX_free(ctx);
@@ -1030,6 +1043,7 @@ fn newServerCtx() !*c.SSL_CTX {
     // only. BoringSSL's default also has RSA key exchange and CBC with
     // SHA-1. TLS 1.3 suites are all of that kind and are not set here.
     if (c.SSL_CTX_set_strict_cipher_list(ctx, server_tls12_ciphers) != 1) return error.TlsFailure;
+    try preferClientGroups(ctx);
     // A no-op in BoringSSL (SSL_MODE_RELEASE_BUFFERS is 0, ssl.h), which
     // frees its record buffers after every record anyway; kept for AWS-LC.
     _ = c.SSL_CTX_set_mode(ctx, c.SSL_MODE_RELEASE_BUFFERS);

@@ -321,6 +321,8 @@ const HandlerSlot = struct {
 const Owned = struct {
     arena: std.heap.ArenaAllocator,
     ev: Event,
+    /// `ev.cost()` at creation, for the inbox's byte budget.
+    cost: usize,
     node: std.DoublyLinkedList.Node = .{},
 
     fn create(gpa: std.mem.Allocator, src: *const Event) error{OutOfMemory}!*Owned {
@@ -329,6 +331,7 @@ const Owned = struct {
         o.arena = .init(gpa);
         errdefer o.arena.deinit();
         o.ev = try src.clone(o.arena.allocator());
+        o.cost = src.cost();
         return o;
     }
 
@@ -395,6 +398,7 @@ pub const Watch = struct {
     // Handler inbox (hub-driven sources with a handler).
     inbox: std.DoublyLinkedList = .{},
     inbox_len: usize = 0,
+    inbox_bytes: usize = 0,
     inbox_gap: bool = false,
     inbox_signal: std.Io.Event = .unset,
     slots: Slots = .{},
@@ -407,6 +411,9 @@ pub const Watch = struct {
     metrics: ?Metrics = null,
 
     const inbox_max = 4096;
+    /// The inbox's byte budget (mirrors `ListenOptions.max_bytes`): a stalled
+    /// handler cannot retain unbounded payload clones.
+    const inbox_max_bytes = 4 * 1024 * 1024;
 
     /// The lifecycle, one value. Events (rows: from -> to):
     ///   start:  idle -> running; else nothing (a disabled watch stays idle).
@@ -741,13 +748,12 @@ pub const Watch = struct {
     /// server's state first). Before `start`.
     pub fn handle(self: *Watch, server: anytype, opts: HandleOptions, comptime handler: anytype) !void {
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
-        const with_state = Info.params.len == 2;
+        const with_state = Info.param_types.len == 2;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, ev: *Event) anyerror!void {
                 if (with_state) {
-                    const P = Info.params[0].type.?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), ev);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), ev);
                 }
                 return handler(ev);
             }
@@ -1034,18 +1040,19 @@ pub const Watch = struct {
     fn enqueue(self: *Watch, ev: *const Event) void {
         const owned = Owned.create(self.gpa, ev) catch return;
         self.mutex.lockUncancelable(self.io);
-        if (self.inbox_len >= inbox_max) {
+        while (self.inbox_len >= inbox_max or (self.inbox_bytes + owned.cost > inbox_max_bytes and self.inbox_len > 0)) {
             // The oldest goes; the handler learns of it as a gap.
-            if (self.inbox.popFirst()) |old| {
-                const o: *Owned = @alignCast(@fieldParentPtr("node", old));
-                o.destroy(self.gpa);
-                self.inbox_len -= 1;
-                self.inbox_gap = true;
-                _ = self.n_listener_dropped.fetchAdd(1, .monotonic);
-            }
+            const old = self.inbox.popFirst() orelse break;
+            const o: *Owned = @alignCast(@fieldParentPtr("node", old));
+            self.inbox_bytes -= @min(self.inbox_bytes, o.cost);
+            o.destroy(self.gpa);
+            self.inbox_len -= 1;
+            self.inbox_gap = true;
+            _ = self.n_listener_dropped.fetchAdd(1, .monotonic);
         }
         self.inbox.append(&owned.node);
         self.inbox_len += 1;
+        self.inbox_bytes += owned.cost;
         self.mutex.unlock(self.io);
         self.inbox_signal.set(self.io);
     }
@@ -1061,7 +1068,11 @@ pub const Watch = struct {
                 const gap = self.inbox_gap;
                 self.inbox_gap = false;
                 const node = self.inbox.popFirst();
-                if (node != null) self.inbox_len -= 1;
+                if (node) |nd| {
+                    self.inbox_len -= 1;
+                    const o: *Owned = @alignCast(@fieldParentPtr("node", nd));
+                    self.inbox_bytes -= @min(self.inbox_bytes, o.cost);
+                }
                 self.mutex.unlock(self.io);
                 if (gap and h.opts.gaps) {
                     var ev = self.buildEvent(self.arena.allocator(), .{ .op = .gap, .op_name = "gap", .channel = "", .data = "events were lost" });
@@ -1267,4 +1278,18 @@ test "watch: the feeds and the change stream compile" {
             c_stream.deinit();
         }
     }
+}
+
+test "watch: handle compiles, with the server's state and without" {
+    const Server = @import("../root.zig").Server;
+    const State = struct {};
+    const H = struct {
+        fn bare(_: *Event) !void {}
+        fn stated(_: *State, _: *Event) !void {}
+        fn probe(app: *Server(State), w: *Watch) !void {
+            try w.handle(app, .{}, bare);
+            try w.handle(app, .{}, stated);
+        }
+    };
+    _ = &H.probe;
 }

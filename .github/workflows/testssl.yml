@@ -25,6 +25,8 @@ jobs:
         with:
           version: 0.17.0
           cache-key: testssl
+      - name: Fetch dependencies (retried)
+        run: for i in 1 2 3 4 5; do zig build --fetch=all && exit 0; sleep $((i * 5)); done; exit 1
       - name: Build examples/full
         timeout-minutes: 24
         run: zig build full -Doptimize=ReleaseSafe --prefix "$RUNNER_TEMP/anole"

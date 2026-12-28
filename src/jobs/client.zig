@@ -506,7 +506,10 @@ pub const Client = struct {
         while (self.runningTotal() > 0) {
             const left = std.Io.Clock.Timestamp.now(self.io, deadline.clock).durationTo(deadline);
             if (left.raw.nanoseconds <= 0) break;
-            self.io.sleep(.fromMilliseconds(10), .awake) catch break;
+            self.io.sleep(.fromMilliseconds(10), .awake) catch |err| {
+                if (err == error.Canceled) self.io.recancel();
+                break;
+            };
         }
         if (self.runningTotal() > 0) {
             self.held_mutex.lockUncancelable(self.io);
@@ -519,11 +522,17 @@ pub const Client = struct {
             while (self.runningTotal() > 0) {
                 const grace_left = std.Io.Clock.Timestamp.now(self.io, .awake).durationTo(.{ .raw = .{ .nanoseconds = self.drain_gives_up_ns.load(.acquire) }, .clock = .awake });
                 if (grace_left.raw.nanoseconds <= 0) break;
-                self.io.sleep(.fromMilliseconds(10), .awake) catch break;
+                self.io.sleep(.fromMilliseconds(10), .awake) catch |err| {
+                    if (err == error.Canceled) self.io.recancel();
+                    break;
+                };
             }
         }
         if (self.is_leader.load(.acquire)) {
-            self.backend.vt.leaderRelease(self.backend.ptr, self.worker_name) catch {};
+            self.backend.vt.leaderRelease(self.backend.ptr, self.worker_name) catch {
+                // The lease expires on its own; say so, or the stall looks like a hang.
+                log.warn("jobs: leader release failed; the lease runs out on its own", .{});
+            };
             self.is_leader.store(false, .release);
         }
     }
@@ -534,6 +543,22 @@ pub const Client = struct {
         if (!@hasDecl(T, "job") or @TypeOf(T.job) != Kind)
             @compileError(@typeName(T) ++ " needs `pub const job: anole.jobs.Kind = .{ .name = \"...\" }`");
         return T.job;
+    }
+
+    /// Why `F` is not a handler for jobs of `Args`, or null. The state's type
+    /// is the compiler's to check, at the call.
+    fn handlerProblem(comptime F: type, comptime Args: type) ?[]const u8 {
+        const expected = @typeName(F) ++ " is not a job handler for " ++ @typeName(Args) ++
+            ": it takes (*anole.jobs.Job, the args), with the server's state first on a server with state";
+        const info = switch (@typeInfo(F)) {
+            .@"fn" => |f| f,
+            else => return expected,
+        };
+        const n = info.param_types.len;
+        if (n != 2 and n != 3) return expected;
+        // A null type is `anytype`.
+        if ((info.param_types[n - 2] orelse *Job) != *Job or (info.param_types[n - 1] orelse Args) != Args) return expected;
+        return null;
     }
 
     /// `args`' type declares `pub const job: Kind`; serialized with std.json.
@@ -766,6 +791,7 @@ pub const Client = struct {
     pub fn handle(self: *Client, server: anytype, comptime Args: type, opts: root.HandleOptions, comptime handler: anytype) !void {
         _ = opts;
         const def = comptime kindOf(Args);
+        if (comptime handlerProblem(@TypeOf(handler), Args)) |problem| @compileError(problem);
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
         const with_state = Info.param_types.len == 3;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
@@ -773,8 +799,8 @@ pub const Client = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 const args = try job.bind(Args);
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job, args);
+                    // Typed as the server's state, so a handler that asks for another type does not compile.
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job, args);
                 }
                 return handler(job, args);
             }
@@ -791,8 +817,7 @@ pub const Client = struct {
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job);
                 }
                 return handler(job);
             }
@@ -1446,9 +1471,21 @@ pub const Client = struct {
         }
         var ticks: [1000]Time = undefined;
         const zone: cron_mod.Zone = e.zone orelse .utc;
-        const n = e.schedule.between(row.?.last_tick.?, t, &zone, &ticks);
+        var n = e.schedule.between(row.?.last_tick.?, t, &zone, &ticks);
         if (n == 0) return;
-        const latest = ticks[n - 1];
+        var latest = ticks[n - 1];
+        var total = n;
+        if (e.opts.missed != .all) {
+            // `.once`/`.skip` care only about the true latest tick: walk
+            // windows until one comes back unfilled, so >1000 missed ticks
+            // still fire exactly once (not once per window).
+            while (n == ticks.len) {
+                n = e.schedule.between(latest, t, &zone, &ticks);
+                if (n == 0) break;
+                latest = ticks[n - 1];
+                total += n;
+            }
+        }
         switch (e.opts.missed) {
             .skip => {
                 // Only a tick that has just come due runs; older ones are missed.
@@ -1458,7 +1495,7 @@ pub const Client = struct {
                 } else {
                     _ = try be.vt.cronTick(be.ptr, t, e.name, e.spec_text, latest, null);
                 }
-                if (n > 1) log.info("cron {s}: {d} missed ticks skipped (missed = .skip)", .{ e.name, n - 1 });
+                if (total > 1) log.info("cron {s}: {d} missed ticks skipped (missed = .skip)", .{ e.name, total - 1 });
             },
             .once => _ = try self.fire(arena, e, t, latest, report),
             .all => {
@@ -1960,4 +1997,33 @@ test "jobs: settle plan and label" {
         }
     };
     try HeldStub.run(T.check);
+}
+
+test "jobs: handle gives the handler the server's state" {
+    const Ping = struct {
+        n: u32 = 0,
+        pub const job: Kind = .{ .name = "ping" };
+    };
+    const State = struct { seen: u32 = 0 };
+    const T = struct {
+        fn ping(state: *State, _: *Job, args: Ping) !void {
+            state.seen = args.n;
+        }
+        fn raw(_: *State, _: *Job) !void {}
+    };
+
+    var state: State = .{};
+    var app = try anole.Server(State).init(std.testing.allocator, .{ .executors = .exact(1) }, &state);
+    defer app.deinit();
+    const jobs = try app.jobs(.{ .store = .memory, .run = .manual });
+    try jobs.handle(&app, Ping, .{}, T.ping);
+    try jobs.handleRaw(&app, .{ .name = "raw" }, .{}, T.raw);
+    var t = try anole.testing.client(&app);
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: anole.db.Ctx = .{ .io = app.io(), .arena = arena.allocator() };
+    _ = try jobs.enqueue(&c, Ping{ .n = 7 }, .{});
+    _ = try jobs.step(&c);
+    try std.testing.expectEqual(7, state.seen);
 }

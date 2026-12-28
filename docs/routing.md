@@ -741,7 +741,9 @@ the client gets:
   `UnsupportedContentEncoding` 415, and 400 for `InvalidJsonBody` and
   `MissingBody` (from `bind` and `json`), `IncompleteBody` (a body cut
   short) and `MalformedBody` (broken chunked framing, or a body that is not
-  valid gzip or zstd). `BadPathName`, a path `sendFile` refuses because it
+  valid gzip or zstd). A handler that streams the body and returns the
+  reader's `ReadFailed` gets the same answer. From the form readers, the
+  wrong content type is a 415 and a form that does not parse a 400. `BadPathName`, a path `sendFile` refuses because it
   would leave its directory, is a 404. They are logged at `debug`, not
   `err`.
 - Anything else is logged at `err` and answered 500, and what the handler

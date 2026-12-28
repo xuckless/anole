@@ -10,7 +10,7 @@
 //! Underneath, src/tls/dusty_tls.zig is the TLS module every HTTPS/WSS
 //! listener and client connection runs on.
 //!
-//! BoringSSL (Apache-2.0) is pinned at 22a0079b and built by
+//! BoringSSL (Apache-2.0) is pinned at ed9209cf and built by
 //! build/boringssl.zig, with bindings from the official translate-c package
 //! over src/tls/bssl.h.
 const std = @import("std");
@@ -572,6 +572,44 @@ test "TLS hello: a listener refuses a TLS 1.1 client, and picks ALPN by its own 
     try RawClient.onThread(io, Peer.old, .{port});
     try RawClient.onThread(io, Peer.alpn, .{ port, @as(u16, c.TLS1_3_VERSION) });
     try RawClient.onThread(io, Peer.alpn, .{ port, @as(u16, c.TLS1_2_VERSION) });
+}
+
+test "TLS hello: the client's first key-exchange group is taken, without a retry" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // As above: RawClient needs a BSD socket.
+    var h = try Https.init();
+    defer h.deinit();
+    const io = h.io;
+    var server = dusty.Server(void).init(std.testing.allocator, io, .{
+        .listeners = &.{.{ .address = loopback, .tls = .{ .pem = .{ .cert = h.pem.cert, .key = h.pem.key } } }},
+    }, {});
+    defer server.deinit();
+    server.router.get("/", handleHello);
+    var server_future = try io.concurrent(runServer, .{&server});
+    defer server_future.cancel(io) catch {};
+    try server.waitReady(io);
+
+    const Peer = struct {
+        /// The client sends a key for its first group only.
+        fn run(port: u16, first: u16, second: u16) !void {
+            const ctx = c.SSL_CTX_new(c.TLS_method()) orelse return error.OutOfMemory;
+            defer c.SSL_CTX_free(ctx);
+            _ = c.SSL_CTX_set_min_proto_version(ctx, c.TLS1_3_VERSION);
+            const groups = [_]u16{ first, second };
+            if (c.SSL_CTX_set1_group_ids(ctx, &groups, groups.len) != 1) return error.BadGroups;
+            const conn = try RawClient.connect(ctx, port, null);
+            defer conn.close();
+            try std.testing.expectEqual(first, c.SSL_get_group_id(conn.ssl));
+            try std.testing.expectEqual(0, c.SSL_used_hello_retry_request(conn.ssl));
+        }
+    };
+    const pq: u16 = c.SSL_GROUP_X25519_MLKEM768;
+    const x25519: u16 = c.SSL_GROUP_X25519;
+    const p256: u16 = c.SSL_GROUP_SECP256R1;
+    const port = server.address.ip.getPort();
+    for ([_][2]u16{ .{ x25519, pq }, .{ p256, x25519 }, .{ pq, x25519 } }) |offer| {
+        errdefer std.debug.print("offer: {any}\n", .{offer});
+        try RawClient.onThread(io, Peer.run, .{ port, offer[0], offer[1] });
+    }
 }
 
 test "TLS hello: an HTTPS GET verified against the CA succeeds, twice over the pooled connection" {

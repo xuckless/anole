@@ -101,6 +101,15 @@ fn decodeStructIn(comptime T: type, comptime base: ?T, comptime ov: anytype, com
     return result;
 }
 
+/// `wide` narrowed to float type `T`, or null when it does not fit (an
+/// out-of-range JSON number is an `invalid` problem, never a panic).
+fn narrowFloat(comptime T: type, wide: f128) ?T {
+    if (!std.math.isFinite(wide)) return null;
+    const hi: f128 = std.math.floatMax(T);
+    if (wide > hi or wide < -hi) return null;
+    return @floatCast(wide);
+}
+
 fn decodeField(
     comptime T: type,
     comptime default: ?T,
@@ -150,7 +159,7 @@ fn decodeValue(comptime T: type, comptime base: ?T, comptime ov: anytype, ctx: C
         .int => {
             switch (node.value) {
                 .integer => |integer| if (std.math.cast(T, integer)) |value| return value,
-                .string => |string| if (std.fmt.parseInt(T, std.mem.trim(u8, string, " \t"), 0)) |value| return value else |_| {},
+                .string => |string| if (std.fmt.parseInt(T, std.mem.trim(u8, string, " \t"), 10)) |value| return value else |_| {},
                 else => {},
             }
             return invalid(T, ctx, path, node, comptime std.fmt.comptimePrint(
@@ -160,8 +169,8 @@ fn decodeValue(comptime T: type, comptime base: ?T, comptime ov: anytype, ctx: C
         },
         .float => {
             switch (node.value) {
-                .float => |float| return @floatCast(float),
-                .integer => |integer| return @floatFromInt(integer),
+                .float => |float| if (narrowFloat(T, float)) |value| return value,
+                .integer => |integer| if (narrowFloat(T, @floatFromInt(integer))) |value| return value,
                 .string => |string| if (std.fmt.parseFloat(T, std.mem.trim(u8, string, " \t"))) |value| return value else |_| {},
                 else => {},
             }

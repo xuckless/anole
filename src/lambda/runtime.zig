@@ -105,8 +105,8 @@ pub const Runtime = struct {
     /// POST /runtime/invocation/{id}/response, Content-Type
     /// application/json, echoing Lambda-Runtime-Invocation-Id when set.
     pub fn respond(self: *Runtime, inv: *const Invocation, body: []const u8) PostError!void {
-        var url_buf: [256]u8 = undefined;
-        const url = try self.invocationUrl(&url_buf, inv, "response");
+        const url = try self.invocationUrl(inv, "response");
+        defer self.gpa.free(url);
         var storage: [512]u8 = undefined;
         var fba = std.heap.FixedBufferAllocator.init(&storage);
         var headers = try dusty.Headers.init(fba.allocator(), 2);
@@ -122,8 +122,8 @@ pub const Runtime = struct {
     /// `content_type` is `application/vnd.awslambda.http-integration-response`
     /// for HTTP events. End it with `finishStream`.
     pub fn respondStream(self: *Runtime, inv: *const Invocation, content_type: []const u8) PostError!dusty.Upload {
-        var url_buf: [256]u8 = undefined;
-        const url = try self.invocationUrl(&url_buf, inv, "response");
+        const url = try self.invocationUrl(inv, "response");
+        defer self.gpa.free(url); // upload() writes the head synchronously
         var storage: [768]u8 = undefined;
         var fba = std.heap.FixedBufferAllocator.init(&storage);
         var headers = try dusty.Headers.init(fba.allocator(), 4);
@@ -159,8 +159,8 @@ pub const Runtime = struct {
 
     /// POST /runtime/invocation/{id}/error.
     pub fn fail(self: *Runtime, inv: *const Invocation, error_type: []const u8, message: []const u8) PostError!void {
-        var url_buf: [256]u8 = undefined;
-        const url = try self.invocationUrl(&url_buf, inv, "error");
+        const url = try self.invocationUrl(inv, "error");
+        defer self.gpa.free(url);
         return self.postJsonError(url, inv.invocation_id, error_type, message);
     }
 
@@ -204,8 +204,22 @@ pub const Runtime = struct {
         return @intCast(@divTrunc(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_ms));
     }
 
-    fn invocationUrl(self: *Runtime, buf: []u8, inv: *const Invocation, what: []const u8) error{OutOfMemory}![]const u8 {
-        return std.fmt.bufPrint(buf, "{s}/runtime/invocation/{s}/{s}", .{ self.base, inv.request_id, what }) catch error.OutOfMemory;
+    /// The invocation URL, allocated: the request id is percent-encoded as
+    /// one path segment, so an id containing '/' cannot retarget the POST.
+    fn invocationUrl(self: *Runtime, inv: *const Invocation, what: []const u8) error{OutOfMemory}![]const u8 {
+        var out: std.Io.Writer.Allocating = .init(self.gpa);
+        errdefer out.deinit();
+        const w = &out.writer;
+        w.print("{s}/runtime/invocation/", .{self.base}) catch return error.OutOfMemory;
+        for (inv.request_id) |ch| {
+            if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '.' or ch == '_' or ch == '~') {
+                w.writeByte(ch) catch return error.OutOfMemory;
+            } else {
+                w.print("%{X:0>2}", .{ch}) catch return error.OutOfMemory;
+            }
+        }
+        w.print("/{s}", .{what}) catch return error.OutOfMemory;
+        return out.toOwnedSlice() catch return error.OutOfMemory;
     }
 
     fn post(self: *Runtime, url: []const u8, headers: *const dusty.Headers, body: []const u8) PostError!void {

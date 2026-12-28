@@ -67,6 +67,7 @@ pub const Store = struct {
         ep_count: []const u8 = "",
         msg_put: []const u8 = "",
         msg_get: []const u8 = "",
+        msg_set: []const u8 = "",
         msg_idem: []const u8 = "",
         /// One owner's messages, and every owner's (two statements, so
         /// the one-owner listing can use the (owner, id DESC) index).
@@ -302,6 +303,20 @@ pub const Store = struct {
         }
     }
 
+    /// Replaces a stored message's body, inside `tx` when it is not `{}`.
+    pub fn msgSet(self: *Store, tx: anytype, c: anytype, id: []const u8, body: []const u8) Error!void {
+        const in_tx = @TypeOf(tx) != void;
+        switch (self.backend) {
+            .memory => |m| try m.msgSet(id, body),
+            .postgres => |p| _ = try (if (in_tx) tx else p).exec(c, self.sql.msg_set, .{ body, id }),
+            .sqlite => |s| _ = try (if (in_tx) tx else s).exec(c, self.sql.msg_set, .{ body, id }),
+            .redis => |r| {
+                const k = try self.key(c, "msg:", id);
+                _ = try r.command(c, .{ "SET", k, body, "XX" });
+            },
+        }
+    }
+
     pub fn msgGet(self: *Store, c: anytype, id: []const u8) Error!?[]const u8 {
         switch (self.backend) {
             .memory => |m| return m.msgGet(c.arena, id),
@@ -447,7 +462,7 @@ fn attRows(arena: std.mem.Allocator, rows: []AttSqlRow) std.mem.Allocator.Error!
 const Dialect = enum { postgres, sqlite };
 
 fn freeSql(gpa: std.mem.Allocator, s: Store.Sql) void {
-    for ([_][]const u8{ s.ep_put, s.ep_get, s.ep_list, s.ep_del, s.ep_count, s.msg_put, s.msg_get, s.msg_idem, s.msg_list, s.msg_list_all, s.att_add, s.att_list, s.prune_msgs, s.prune_atts }) |v| {
+    for ([_][]const u8{ s.ep_put, s.ep_get, s.ep_list, s.ep_del, s.ep_count, s.msg_put, s.msg_get, s.msg_set, s.msg_idem, s.msg_list, s.msg_list_all, s.att_add, s.att_list, s.prune_msgs, s.prune_atts }) |v| {
         if (v.len > 0) gpa.free(v);
     }
     for ([_][]const []const u8{ s.ddl, s.collation_check, s.collation_fix }) |list| {
@@ -484,6 +499,7 @@ fn buildSql(gpa: std.mem.Allocator, d: Dialect, p: []const u8) !Store.Sql {
     s.ep_count = try fmt(gpa, d, p, "SELECT count(*) AS n FROM {0s}webhook_endpoints WHERE owner = $1");
     s.msg_put = try fmt(gpa, d, p, "INSERT INTO {0s}webhook_messages (id, owner, idempotency, created_ms, body) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING");
     s.msg_get = try fmt(gpa, d, p, "SELECT body FROM {0s}webhook_messages WHERE id = $1");
+    s.msg_set = try fmt(gpa, d, p, "UPDATE {0s}webhook_messages SET body = $1 WHERE id = $2");
     s.msg_idem = try fmt(gpa, d, p, "SELECT body FROM {0s}webhook_messages WHERE (owner = $1 AND idempotency = $2 AND $2 <> '') OR id = $3 LIMIT 1");
     s.msg_list = try fmt(gpa, d, p, "SELECT body FROM {0s}webhook_messages WHERE owner = $1 AND ($2 = '' OR id < $2) ORDER BY id DESC LIMIT $3");
     s.msg_list_all = try fmt(gpa, d, p, "SELECT body FROM {0s}webhook_messages WHERE ($1 = '' OR id < $1) ORDER BY id DESC LIMIT $2");
@@ -684,6 +700,15 @@ pub const Memory = struct {
         errdefer m.gpa.free(b);
         try m.msgs.put(m.gpa, k, .{ .owner = o, .idem = i, .created_ms = created_ms, .body = b });
         return null;
+    }
+
+    fn msgSet(m: *Memory, id: []const u8, body: []const u8) Error!void {
+        m.lock();
+        defer m.unlock();
+        const e = m.msgs.getPtr(id) orelse return;
+        const b = try m.gpa.dupe(u8, body);
+        m.gpa.free(e.body);
+        e.body = b;
     }
 
     fn msgGet(m: *Memory, arena: std.mem.Allocator, id: []const u8) Error!?[]const u8 {

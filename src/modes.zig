@@ -307,8 +307,12 @@ pub fn resolve(
 pub fn splitHostPort(text: []const u8) ?struct { host: []const u8, port: u16 } {
     const colon = std.mem.lastIndexOfScalar(u8, text, ':') orelse return null;
     var host = text[0..colon];
-    if (host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']') host = host[1 .. host.len - 1];
+    if (host.len > 0 and host[0] == '[') {
+        if (host.len < 2 or host[host.len - 1] != ']') return null;
+        host = host[1 .. host.len - 1];
+    } else if (std.mem.indexOfAny(u8, host, "[]") != null) return null;
     if (host.len == 0) return null;
+    for (host) |c| if (c <= ' ' or c == 0x7f) return null;
     const port = std.fmt.parseInt(u16, text[colon + 1 ..], 10) catch return null;
     if (port == 0) return null;
     return .{ .host = host, .port = port };

@@ -852,8 +852,7 @@ pub const ConnectionPool = struct {
 
     /// No decoding: the body is being thrown away to keep the connection.
     fn discardBody(conn: *Connection) ResponseBodyReader.Error!bool {
-        var buf: [1024]u8 = undefined;
-        var body_reader = ResponseBodyReader.init(&conn.parser, conn.transport(), &buf);
+        var body_reader = ResponseBodyReader.init(&conn.parser, conn.transport(), &.{});
         _ = body_reader.interface.discardShort(drain_max_bytes + 1) catch |err| switch (err) {
             error.ReadFailed => return body_reader.err orelse error.Unexpected,
         };
@@ -1602,7 +1601,7 @@ pub const ClientResponse = struct {
         // The buffer belongs to the caller, so a second reader starts empty
         // and whatever the first one had buffered is unreachable -- bytes off
         // the body, with nothing to say they went missing.
-        std.debug.assert(self._body_state != .reader_taken); // one body reader per response
+        if (self._body_state == .reader_taken) return error.BodyReaderTaken;
 
         // A message complete at the head has no body, whatever the coding
         // headers say -- a HEAD response, a 204, a Content-Length of zero.
@@ -1716,7 +1715,11 @@ const UploadImpl = struct {
         const client = self.client;
         const conn = self.conn;
         defer client.allocator.destroy(self);
-        errdefer conn.pool.release(conn);
+        // Any failure leaves the request half written or half answered.
+        errdefer {
+            conn.closing = true;
+            conn.pool.release(conn);
+        }
         self.w.flush() catch return self.writeError();
         conn.writer.writeAll("0\r\n") catch |err| return self.fail(err);
         if (trailers) |t| {
@@ -1728,15 +1731,9 @@ const UploadImpl = struct {
             }
         }
         conn.writer.writeAll("\r\n") catch |err| return self.fail(err);
-        conn.flush() catch |err| {
-            conn.closing = true;
-            return err;
-        };
+        try conn.flush();
         const deadline: Deadline = .init(client.io, self.timeout);
-        deadline.run(Connection.parseHead, .{conn}) catch |err| {
-            conn.closing = true;
-            return err;
-        };
+        try deadline.run(Connection.parseHead, .{conn});
         return .{
             .arena = conn.arena.allocator(),
             .parser = &conn.parser,
@@ -1916,6 +1913,7 @@ pub const Client = struct {
             const key = breakerKey(&key_buf, uri, info.protocol, info.port, options.unix_socket_path);
             breaker = try bs.get(self.io, key);
         }
+        defer if (breaker) |b| b.release();
         var ctx: AttemptCtx = .{ .client = self, .state = state, .deadline = deadline, .attempt_timeout = if (retry) |r| r.attempt_timeout else null };
         const policy: resilience.Policy = .{
             .retry = retry,
@@ -2476,10 +2474,9 @@ pub const Client = struct {
                 // be returned to the pool rather than closed.
                 if (!conn.closing and conn.bodyPending()) {
                     const max_drain = 2048;
-                    var drain_buf: [1024]u8 = undefined;
                     // No decoding: this is throwing the body away to keep the
                     // connection, so what it would decode to does not matter.
-                    var body_reader = ResponseBodyReader.init(&conn.parser, conn.transport(), &drain_buf);
+                    var body_reader = ResponseBodyReader.init(&conn.parser, conn.transport(), &.{});
                     _ = body_reader.interface.discardShort(max_drain + 1) catch |err| switch (err) {
                         error.ReadFailed => {
                             conn.closing = true;
@@ -3838,6 +3835,10 @@ test "ClientResponse.reader: streaming read" {
 
     n = try body_reader.interface.readSliceShort(&buf);
     try std.testing.expectEqualStrings("d", buf[0..n]);
+
+    // The one reader is taken, for both ways of asking.
+    try std.testing.expectError(error.BodyReaderTaken, response.reader(&read_buf));
+    try std.testing.expectError(error.BodyReaderTaken, response.body());
 }
 
 test "ClientResponse.reader: after body() returns cached data" {

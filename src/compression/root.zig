@@ -1,7 +1,7 @@
 //! Compression: zlib-ng 2.3.3 in zlib-compat mode (gzip, zlib and raw
 //! deflate; built by build/zlib_ng.zig with runtime SIMD dispatch) behind
-//! lalinsky/zlib.zig's `std.Io` wrapper, and zstd 1.5.7 (build/zstd.zig) as
-//! translated C bindings. With -Dbrotli, Brotli 1.2.0 (build/brotli.zig) the
+//! lalinsky/zlib.zig's `std.Io` wrapper, and zstd 1.6.0 (build/zstd.zig) as
+//! translated C bindings. With -Dbrotli, Brotli 1.2.1 (build/brotli.zig) the
 //! same way.
 //!
 //! Responses are compressed by `anole.middleware.Compress` (or

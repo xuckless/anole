@@ -155,6 +155,7 @@ pub const WebSocket = struct {
         /// The server's buffer budget can't hold more of the message being
         /// reassembled: closed with 1013 (Try Again Later).
         TryAgainLater,
+        InvalidPayloadLength,
     };
 
     const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -347,6 +348,7 @@ pub const WebSocket = struct {
             Error.MaskedServerFrame,
             Error.FragmentedControlFrame,
             Error.InvalidClosePayload,
+            Error.InvalidPayloadLength,
             => .protocol_error,
             else => null,
         };
@@ -770,10 +772,13 @@ pub const WebSocket = struct {
             var len_buf: [2]u8 = undefined;
             try self.transport.reader.readSliceAll(&len_buf);
             payload_len = std.mem.readInt(u16, &len_buf, .big);
+            // RFC 6455 §5.2: the shortest form that holds the length.
+            if (payload_len < 126) return Error.InvalidPayloadLength;
         } else if (payload_len == 127) {
             var len_buf: [8]u8 = undefined;
             try self.transport.reader.readSliceAll(&len_buf);
             payload_len = std.mem.readInt(u64, &len_buf, .big);
+            if (payload_len <= std.math.maxInt(u16) or payload_len >> 63 != 0) return Error.InvalidPayloadLength;
         }
 
         // Read masking key if present (client -> server messages are masked)
@@ -1696,6 +1701,15 @@ test "WebSocket: a failed receive sends the close code that says why" {
     try expectFailureClose(&.{ 0x02, 0x82, 0x00, 0x00, 0x00, 0x00, 1, 2, 0x80, 0x82, 0x00, 0x00, 0x00, 0x00, 3, 4 }, 3, WebSocket.Error.MessageTooLarge, 1009);
     // A protocol error (an unmasked client frame): 1002.
     try expectFailureClose(&.{ 0x81, 0x01, 'a' }, 1024, WebSocket.Error.UnmaskedClientFrame, 1002);
+    // A length in a longer form than it needs, or with the top bit of
+    // the 64-bit form set (RFC 6455 §5.2): 1002.
+    for ([_][]const u8{
+        &.{ 0x82, 0xFE, 0, 5, 0, 0, 0, 0, 1, 2, 3, 4, 5 },
+        &.{ 0x82, 0xFE, 0, 125, 0, 0, 0, 0 },
+        &.{ 0x82, 0xFF, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0 },
+        &.{ 0x82, 0xFF, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0 },
+        &.{ 0x82, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    }) |frame| try expectFailureClose(frame, 1024, WebSocket.Error.InvalidPayloadLength, 1002);
 }
 
 test "WebSocket: a receive that fails on the transport sends no close" {

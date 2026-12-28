@@ -31,6 +31,8 @@ const log = @import("../errors.zig").log;
 
 /// A configured watch (`anole_watch *` in C).
 pub const Entry = struct {
+    /// The owning engine, for `engine.ownedBy` validation of C pointers.
+    engine: *Engine,
     index: u32,
     name: []const u8,
     w: *aw.Watch,
@@ -252,6 +254,7 @@ pub fn open(e: *Engine, app: *anole.App) !void {
         }
         w._registerDrain(&app.server.drain_hooks);
         en.* = .{
+            .engine = e,
             .index = @intCast(i),
             .name = cfg.name,
             .w = w,
@@ -330,6 +333,12 @@ pub fn find(e: *Engine, name: []const u8) ?*Entry {
 /// consumer; the handle.
 pub fn listen(e: *Engine, entry: *Entry, c: *engine.Consumer, opts: abi.WatchListenOptions, user_data: u64) AnswerError!u64 {
     if (opts.format > abi.WATCH_JSON or opts.reserved != 0) return error.Invalid;
+    // A stale entry (its watch was closed) must not be dereferenced.
+    var live_entry = false;
+    for (e.watch_state.entries) |*en| if (en == entry) {
+        live_entry = true;
+    };
+    if (!live_entry) return error.State;
     if (e.phase.load(.acquire) != .running or entry.w.isStopped()) return error.State;
     if (c.execs.items.len == 0) return error.State;
     const home = c.execs.items[0];

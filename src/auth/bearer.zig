@@ -146,7 +146,8 @@ pub const RequireJwt = struct {
         };
 
         for (self.options.required_claims) |name| {
-            if (v.string(name) == null) return self.refuse(res, .invalid_token);
+            const claim = v.string(name) orelse return self.refuse(res, .invalid_token);
+            if (claim.len == 0) return self.refuse(res, .invalid_token);
         }
         if (self.options.scopes.len > 0) {
             const granted = v.string("scope") orelse "";

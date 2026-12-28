@@ -8,6 +8,21 @@ const anole = @import("../root.zig");
 pub const Claim = enum { new, pending, done };
 pub const Error = error{StoreFailed};
 
+/// A claim's fencing token: only the claimant holding it may mark the
+/// delivery done or release it, so a handler that overran its pending TTL
+/// cannot delete the next claimant's entry.
+pub const Token = u128;
+
+fn newToken(io: std.Io) Token {
+    var b: [16]u8 = undefined;
+    io.random(&b);
+    return std.mem.readInt(u128, &b, .little);
+}
+
+fn tokenText(token: Token, buf: *[32]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{x:0>32}", .{token}) catch unreachable;
+}
+
 /// Which store, and its settings.
 pub const Config = union(enum) {
     none,
@@ -43,7 +58,7 @@ pub const RedisOptions = struct {
 const shard_count = 16;
 
 const State = enum(u8) { pending, done };
-const Entry = struct { state: State, expires_ms: i64 };
+const Entry = struct { state: State, expires_ms: i64, token: Token = 0 };
 
 /// In memory, bounded: a shard at its limit drops expired entries, then the
 /// oldest ones.
@@ -86,7 +101,8 @@ pub const Memory = struct {
     }
 
     /// Takes the id when it is free (or its entry expired); else says what holds it.
-    pub fn claim(self: *Memory, key: u128, pending_ms: i64, now_ms: i64) Error!Claim {
+    /// On `.new`, `token_out` gets the fencing token for `markDone`/`release`.
+    pub fn claim(self: *Memory, key: u128, pending_ms: i64, now_ms: i64, token_out: *Token) Error!Claim {
         const s = self.shardOf(key);
         s.mutex.lockUncancelable(self.io);
         defer s.mutex.unlock(self.io);
@@ -102,7 +118,9 @@ pub const Memory = struct {
             _ = s.map.remove(key);
             return error.StoreFailed;
         };
-        gop.value_ptr.* = .{ .state = .pending, .expires_ms = now_ms + pending_ms };
+        const token = newToken(self.io);
+        gop.value_ptr.* = .{ .state = .pending, .expires_ms = now_ms + pending_ms, .token = token };
+        token_out.* = token;
         return .new;
     }
 
@@ -129,18 +147,20 @@ pub const Memory = struct {
         }
     }
 
-    pub fn markDone(self: *Memory, key: u128, now_ms: i64) void {
+    pub fn markDone(self: *Memory, key: u128, token: Token, now_ms: i64) void {
         const s = self.shardOf(key);
         s.mutex.lockUncancelable(self.io);
         defer s.mutex.unlock(self.io);
-        if (s.map.getPtr(key)) |e| e.* = .{ .state = .done, .expires_ms = now_ms + self.options.ttl.toMilliseconds() };
+        if (s.map.getPtr(key)) |e| if (e.token == token) {
+            e.* = .{ .state = .done, .expires_ms = now_ms + self.options.ttl.toMilliseconds(), .token = token };
+        };
     }
 
-    pub fn release(self: *Memory, key: u128) void {
+    pub fn release(self: *Memory, key: u128, token: Token) void {
         const s = self.shardOf(key);
         s.mutex.lockUncancelable(self.io);
         defer s.mutex.unlock(self.io);
-        if (s.map.getPtr(key)) |e| if (e.state == .pending) {
+        if (s.map.getPtr(key)) |e| if (e.state == .pending and e.token == token) {
             _ = s.map.remove(key);
         };
     }
@@ -168,30 +188,42 @@ pub const Redis = struct {
         return std.fmt.bufPrint(buf, "{s}{x:0>32}", .{ self.options.prefix, key }) catch buf[0..0];
     }
 
-    pub fn claim(self: Redis, c: anytype, key: u128, pending_ms: i64) Error!Claim {
+    pub fn claim(self: Redis, io: std.Io, c: anytype, key: u128, pending_ms: i64, token_out: *Token) Error!Claim {
         var kb: [160]u8 = undefined;
         const k = self.keyText(&kb, key);
+        var tb: [32]u8 = undefined;
+        const token = newToken(io);
+        const tv = tokenText(token, &tb);
         var pb: [24]u8 = undefined;
         const px = std.fmt.bufPrint(&pb, "{d}", .{pending_ms}) catch unreachable;
-        const r = self.options.client.command(c, .{ "SET", k, "pending", "NX", "PX", px }) catch return error.StoreFailed;
-        if (r != .nil) return .new;
+        const r = self.options.client.command(c, .{ "SET", k, tv, "NX", "PX", px }) catch return error.StoreFailed;
+        if (r != .nil) {
+            token_out.* = token;
+            return .new;
+        }
         const g = self.options.client.command(c, .{ "GET", k }) catch return error.StoreFailed;
         const text = g.text() orelse return .pending; // expired between the two: the sender retries
         return if (std.mem.eql(u8, text, "done")) .done else .pending;
     }
 
-    pub fn markDone(self: Redis, c: anytype, key: u128) void {
+    const done_script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('SET', KEYS[1], 'done', 'PX', ARGV[2]) end return 0";
+
+    pub fn markDone(self: Redis, c: anytype, key: u128, token: Token) Error!void {
         var kb: [160]u8 = undefined;
         const k = self.keyText(&kb, key);
+        var tb: [32]u8 = undefined;
+        const tv = tokenText(token, &tb);
         var pb: [24]u8 = undefined;
         const px = std.fmt.bufPrint(&pb, "{d}", .{self.options.ttl.toMilliseconds()}) catch unreachable;
-        _ = self.options.client.command(c, .{ "SET", k, "done", "PX", px }) catch {};
+        _ = self.options.client.command(c, .{ "EVAL", done_script, "1", k, tv, px }) catch return error.StoreFailed;
     }
 
-    pub fn release(self: Redis, c: anytype, key: u128) void {
+    pub fn release(self: Redis, c: anytype, key: u128, token: Token) Error!void {
         var kb: [160]u8 = undefined;
         const k = self.keyText(&kb, key);
-        _ = self.options.client.command(c, .{ "EVAL", release_script, "1", k, "pending" }) catch {};
+        var tb: [32]u8 = undefined;
+        const tv = tokenText(token, &tb);
+        _ = self.options.client.command(c, .{ "EVAL", release_script, "1", k, tv }) catch return error.StoreFailed;
     }
 };
 
@@ -199,20 +231,44 @@ test "memory: claim, pending, done, release, expiry" {
     var m = Memory.init(std.testing.allocator, std.testing.io, .{});
     defer m.deinit();
     const k = keyOf("standard", "msg_1");
-    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, 0));
-    try std.testing.expectEqual(Claim.pending, try m.claim(k, 1000, 10));
-    m.release(k);
-    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, 20));
-    m.markDone(k, 20);
-    try std.testing.expectEqual(Claim.done, try m.claim(k, 1000, 30));
-    m.release(k); // a done entry is not released
-    try std.testing.expectEqual(Claim.done, try m.claim(k, 1000, 40));
+    var tok_a: Token = 0;
+    var tok_b: Token = 0;
+    var tok_c: Token = 0;
+    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, 0, &tok_a));
+    try std.testing.expectEqual(Claim.pending, try m.claim(k, 1000, 10, &tok_b));
+    m.release(k, tok_a);
+    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, 20, &tok_b));
+    m.markDone(k, tok_b, 20);
+    try std.testing.expectEqual(Claim.done, try m.claim(k, 1000, 30, &tok_c));
+    m.release(k, tok_b); // a done entry is not released
+    try std.testing.expectEqual(Claim.done, try m.claim(k, 1000, 40, &tok_c));
     const after = 20 + m.options.ttl.toMilliseconds() + 1;
-    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, after));
+    try std.testing.expectEqual(Claim.new, try m.claim(k, 1000, after, &tok_c));
     // A pending entry expires too.
     const k2 = keyOf("stripe", "evt_1");
-    try std.testing.expectEqual(Claim.new, try m.claim(k2, 100, 0));
-    try std.testing.expectEqual(Claim.new, try m.claim(k2, 100, 101));
+    var discard: Token = 0;
+    try std.testing.expectEqual(Claim.new, try m.claim(k2, 100, 0, &discard));
+    try std.testing.expectEqual(Claim.new, try m.claim(k2, 100, 101, &discard));
+}
+
+test "memory: a stale claimant cannot release the new owner's entry" {
+    var m = Memory.init(std.testing.allocator, std.testing.io, .{});
+    defer m.deinit();
+    const k = keyOf("standard", "msg_fenced");
+    var tok_a: Token = 0;
+    var tok_b: Token = 0;
+    var tok_c: Token = 0;
+    try std.testing.expectEqual(Claim.new, try m.claim(k, 100, 0, &tok_a));
+    // A overruns its pending TTL; B reclaims the delivery.
+    try std.testing.expectEqual(Claim.new, try m.claim(k, 100, 101, &tok_b));
+    // A finishes late and releases: must not delete B's claim.
+    m.release(k, tok_a);
+    try std.testing.expectEqual(Claim.pending, try m.claim(k, 100, 102, &tok_c));
+    // A's late markDone must not complete B's entry either.
+    m.markDone(k, tok_a, 103);
+    try std.testing.expectEqual(Claim.pending, try m.claim(k, 100, 104, &tok_c));
+    m.markDone(k, tok_b, 105);
+    try std.testing.expectEqual(Claim.done, try m.claim(k, 100, 106, &tok_c));
 }
 
 test "memory: bounded, oldest dropped" {
@@ -222,11 +278,13 @@ test "memory: bounded, oldest dropped" {
     while (i < 1000) : (i += 1) {
         var b: [16]u8 = undefined;
         const id = std.fmt.bufPrint(&b, "id{d}", .{i}) catch unreachable;
-        _ = try m.claim(keyOf("x", id), 1_000_000, 0);
+        var discard: Token = 0;
+        _ = try m.claim(keyOf("x", id), 1_000_000, 0, &discard);
     }
     // The newest id is still held; the first one was dropped to make room.
-    try std.testing.expectEqual(Claim.pending, try m.claim(keyOf("x", "id999"), 1_000_000, 0));
-    try std.testing.expectEqual(Claim.new, try m.claim(keyOf("x", "id0"), 1_000_000, 0));
+    var discard: Token = 0;
+    try std.testing.expectEqual(Claim.pending, try m.claim(keyOf("x", "id999"), 1_000_000, 0, &discard));
+    try std.testing.expectEqual(Claim.new, try m.claim(keyOf("x", "id0"), 1_000_000, 0, &discard));
 }
 
 test "keys differ by preset" {

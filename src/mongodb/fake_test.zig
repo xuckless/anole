@@ -121,6 +121,13 @@ const Fake = struct {
             try b.append("minWireVersion", .{ .int32 = 0 });
             try b.append("maxWireVersion", .{ .int32 = 21 });
             try b.append("logicalSessionTimeoutMinutes", .{ .int32 = f.session_minutes });
+            // As mongod answers an X.509 login: no `ok` of its own.
+            if (msg.body.get("speculativeAuthenticate") != null) {
+                try b.beginDocument("speculativeAuthenticate");
+                try b.append("dbname", .{ .string = "$external" });
+                try b.append("user", .{ .string = "CN=app" });
+                try b.end();
+            }
             try b.append("ok", .{ .double = 1 });
         } else if (std.mem.eql(u8, command, "find")) {
             if (dec(&f.drop_finds)) return false;
@@ -555,6 +562,21 @@ test "mongodb: max_connections = 0 and a URL's maxPoolSize=0 are InvalidOptions"
     const io = rt.io();
     try testing.expectError(error.InvalidOptions, mongodb.Client.init(gpa, io, .{ .url = "mongodb://127.0.0.1:1/", .max_connections = 0 }));
     try testing.expectError(error.InvalidOptions, mongodb.Client.init(gpa, io, .{ .url = "mongodb://127.0.0.1:1/?maxPoolSize=0" }));
+}
+
+test "fake mongod: an X.509 login answered in the hello is accepted" {
+    const io = testing.io;
+    var fake: Fake = undefined;
+    try fake.init(io);
+    defer fake.deinit(io);
+    var url_buf: [128]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "mongodb://{s}/app?replicaSet=rs0&authMechanism=MONGODB-X509", .{fake.addr()});
+    const client = try mongodb.Client.init(gpa, io, .{ .url = url, .server_selection_timeout = .fromSeconds(5) });
+    defer client.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var c: db.Ctx = .{ .io = io, .arena = arena.allocator() };
+    try client.ping(&c);
 }
 
 test "mongodb: connect_at_start fails start when nothing listens" {

@@ -1,5 +1,5 @@
 //! nghttp3 (HTTP/3 + QPACK, MIT) built from Anole's fork (xuckless/nghttp3, branch
-//! `anole`): the v1.18.0 tag plus, as in the release tarball,
+//! `anole`): the v1.19.0 tag plus, as in the release tarball,
 //! lib/includes/nghttp3/version.h and the vendored lib/sfparse, and
 //! nghttp3_conn_add_extra_setting (SETTINGS for WebTransport). The GitHub archive of
 //! the pinned commit is a lazy dependency.
@@ -10,7 +10,7 @@
 //! and per-OS HAVE_* macros instead of one POSIX set.
 const std = @import("std");
 
-/// lib/*.c from nghttp3 1.18.0 lib/CMakeLists.txt (31 files) + vendored sfparse.
+/// lib/*.c from nghttp3 1.19.0 lib/CMakeLists.txt (31 files) + vendored sfparse.
 pub const sources = [_][]const u8{
     "nghttp3_rcbuf.c",
     "nghttp3_mem.c",

@@ -1,4 +1,4 @@
-//! lz4 1.10.0 (release tarball, BSD-2 library part): lib/lz4.c, lz4frame.c,
+//! lz4 1.11.1 (release tarball, BSD-2 library part): lib/lz4.c, lz4frame.c,
 //! lz4hc.c and xxhash.c. Kafka's record batches use the LZ4 *frame* format,
 //! so Anole binds lz4frame.h (and lz4.h/lz4hc.h underneath it). Behind
 //! -Dkafka only.

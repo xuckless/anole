@@ -82,6 +82,10 @@ pub const Pool = struct {
     running: usize = 0,
     /// Callers waiting for a slot.
     waiting: usize = 0,
+    /// `find` callers who have the pool pointer but have not acquired yet
+    /// (guarded by `mutex`): `deinit` waits for them too, so the pool
+    /// cannot be freed between `find` and `acquire`.
+    refs: usize = 0,
     closed: bool = false,
 
     /// Starts a pool on `rt`'s thread pool, in place: `run` finds it
@@ -105,7 +109,14 @@ pub const Pool = struct {
         defer self.mutex.unlock(io);
         self.closed = true;
         self.changed.broadcast(io);
-        while (self.running > 0 or self.waiting > 0) self.changed.waitUncancelable(io, &self.mutex);
+        while (self.refs > 0 or self.running > 0 or self.waiting > 0) self.changed.waitUncancelable(io, &self.mutex);
+    }
+
+    fn unretain(self: *Pool, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.refs -= 1;
+        if (self.closed) self.changed.broadcast(io);
     }
 
     fn acquire(self: *Pool, io: std.Io) error{ Canceled, PoolClosed, ServiceUnavailable }!void {
@@ -201,6 +212,7 @@ pub fn run(io: std.Io, comptime func: anytype, args: std.meta.ArgsTuple(@TypeOf(
 /// `run`, with `options` (see `RunOptions`).
 pub fn runWith(io: std.Io, options: RunOptions, comptime func: anytype, args: std.meta.ArgsTuple(@TypeOf(func))) Result(@TypeOf(func)) {
     if (find(io)) |pool| {
+        defer pool.unretain(io);
         return pool.runWith(io, options, func, args) catch |err| switch (err) {
             error.PoolClosed => @call(.auto, func, args),
             else => |e| e,
@@ -211,13 +223,23 @@ pub fn runWith(io: std.Io, options: RunOptions, comptime func: anytype, args: st
 
 /// Whether `run` on `io` would use a pool.
 pub fn available(io: std.Io) bool {
-    return find(io) != null;
+    if (find(io)) |pool| {
+        pool.unretain(io);
+        return true;
+    }
+    return false;
 }
 
 /// The pools by runtime; a handful at most (one per `anole.Server`).
 var registry: [8]std.atomic.Value(?*Pool) = @splat(.init(null));
+/// Held across a `find` scan and its ref increment (and across
+/// register/unregister), so `deinit` cannot return while a `find` is
+/// between loading the pointer and retaining it.
+var registry_mutex: std.Io.Mutex = .init;
 
 fn register(pool: *Pool) !void {
+    registry_mutex.lockUncancelable(pool.rt.io());
+    defer registry_mutex.unlock(pool.rt.io());
     for (&registry) |*slot| {
         if (slot.cmpxchgStrong(null, pool, .acq_rel, .acquire) == null) return;
     }
@@ -225,6 +247,9 @@ fn register(pool: *Pool) !void {
 }
 
 fn unregister(pool: *Pool) void {
+    const io = pool.rt.io();
+    registry_mutex.lockUncancelable(io);
+    defer registry_mutex.unlock(io);
     for (&registry) |*slot| {
         if (slot.cmpxchgStrong(pool, null, .acq_rel, .acquire) == null) return;
     }
@@ -232,9 +257,15 @@ fn unregister(pool: *Pool) void {
 
 fn find(io: std.Io) ?*Pool {
     const rt = @import("dusty").placement.runtime(io) orelse return null;
+    registry_mutex.lockUncancelable(io);
+    defer registry_mutex.unlock(io);
     for (&registry) |*slot| {
         const pool = slot.load(.acquire) orelse continue;
-        if (pool.rt == rt) return pool;
+        if (pool.rt != rt) continue;
+        pool.mutex.lockUncancelable(io);
+        pool.refs += 1;
+        pool.mutex.unlock(io);
+        return pool;
     }
     return null;
 }

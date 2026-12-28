@@ -18,13 +18,15 @@ const Field = enum { second, minute, hour, day_of_month, month, day_of_week };
 
 /// Per field: diagnostic name, range, month/day names, the value the first
 /// name maps to, and whether `L` is legal. Add a field as a row.
-const specs = std.EnumArray(Field, struct { name: []const u8, lo: u32, hi: u32, names: ?[]const []const u8, first: u32, allows_last: bool }).init(.{
+const specs = std.EnumArray(Field, struct { name: []const u8, lo: u32, hi: u32, names: ?[]const []const u8, first: u32, allows_last: bool, cycle: u32 = 0 }).init(.{
     .second = .{ .name = "second", .lo = 0, .hi = 59, .names = null, .first = 0, .allows_last = false },
     .minute = .{ .name = "minute", .lo = 0, .hi = 59, .names = null, .first = 0, .allows_last = false },
     .hour = .{ .name = "hour", .lo = 0, .hi = 23, .names = null, .first = 0, .allows_last = false },
     .day_of_month = .{ .name = "day-of-month", .lo = 1, .hi = 31, .names = null, .first = 1, .allows_last = true },
     .month = .{ .name = "month", .lo = 1, .hi = 12, .names = &month_names, .first = 1, .allows_last = false },
-    .day_of_week = .{ .name = "day-of-week", .lo = 0, .hi = 6, .names = null, .first = 0, .allows_last = false },
+    // `cycle`: values up to it are accepted (7 is Sunday again), a range may
+    // wrap, and each value counts modulo it. `hi` ends `*` and `a/step`.
+    .day_of_week = .{ .name = "day-of-week", .lo = 0, .hi = 6, .names = &day_names, .first = 0, .allows_last = false, .cycle = 7 },
 });
 
 const Fields = struct {
@@ -331,9 +333,11 @@ fn bits(text: []const u8, f: Field, base: usize, d: *Diagnostic) error{Bad}!stru
             a = nameValue(range, names, first) orelse return fail(d, field, base, "bad value");
             b = if (step != 1 or std.mem.indexOfScalar(u8, item, '/') != null) hi else a;
         }
-        if (a < lo or b > hi or a > b) return fail(d, field, base, "value out of range");
-        var v = a;
-        while (v <= b) : (v += step) out |= @as(u64, 1) << @intCast(v);
+        const max = if (sp.cycle != 0) sp.cycle else hi;
+        if (a < lo or a > max or b > max or (sp.cycle == 0 and a > b)) return fail(d, field, base, "value out of range");
+        if (a > b) b += sp.cycle;
+        var v: u64 = a;
+        while (v <= b) : (v += step) out |= @as(u64, 1) << @intCast(if (sp.cycle != 0) v % sp.cycle else v);
     }
     return .{ .bits = out, .last = last };
 }
@@ -355,36 +359,7 @@ fn parseDow(text: []const u8, base: usize, d: *Diagnostic, s: *Fields) error{Bad
             s.dow_last |= @as(u8, 1) << @intCast(wd);
             continue;
         }
-        if (std.mem.indexOfScalar(u8, item, '-')) |dash| {
-            if (std.mem.indexOfScalar(u8, item, '/') == null) {
-                const a = dowValue(item[0..dash]) orelse return fail(d, field, base, "bad weekday");
-                const b = dowValue(item[dash + 1 ..]) orelse return fail(d, field, base, "bad weekday");
-                // A range may wrap past Saturday ("sat-sun", "5-7").
-                var v = a;
-                while (true) : (v = (v + 1) % 7) {
-                    s.dow |= @as(u8, 1) << @intCast(v);
-                    if (v == b) break;
-                }
-                continue;
-            }
-        }
-        // Names and 7 = Sunday: map to 0..6 before the generic parser.
-        var buf: [32]u8 = undefined;
-        var w: usize = 0;
-        var i: usize = 0;
-        while (i < item.len and w < buf.len - 2) {
-            if (i + 3 <= item.len and std.ascii.isAlphabetic(item[i])) {
-                const v = dowValue(item[i .. i + 3]) orelse return fail(d, field, base, "bad weekday name");
-                buf[w] = '0' + v;
-                w += 1;
-                i += 3;
-            } else {
-                buf[w] = if (item[i] == '7' and (i == 0 or !std.ascii.isDigit(item[i - 1])) and (i + 1 == item.len or !std.ascii.isDigit(item[i + 1]))) '0' else item[i];
-                w += 1;
-                i += 1;
-            }
-        }
-        s.dow |= @intCast((try bits(buf[0..w], .day_of_week, base, d)).bits);
+        s.dow |= @intCast((try bits(item, .day_of_week, base, d)).bits);
     }
 }
 
@@ -435,6 +410,28 @@ test "cron: next in UTC and Vixie day semantics" {
     // Only dow restricted.
     const mon = try Schedule.parse("0 0 * * MON", null);
     try std.testing.expectEqual(at(2026, 1, 5, 0, 0).us, mon.next(at(2026, 1, 1, 0, 0), &z).?.us);
+}
+
+test "cron: day-of-week ranges and steps cover exactly their days" {
+    // Bit 0 is Sunday; 7 is Sunday too.
+    const rows = [_]struct { []const u8, u8 }{
+        .{ "sat-sun", 0b100_0001 },
+        .{ "fri-tue", 0b110_0111 },
+        .{ "5-1", 0b110_0011 },
+        .{ "0-7", 0b111_1111 },
+        .{ "5-7", 0b110_0001 },
+        .{ "1-7/2", 0b010_1011 },
+        .{ "7-7", 0b000_0001 },
+        .{ "7", 0b000_0001 },
+        .{ "7/2", 0b101_0101 },
+        .{ "mon,wed-fri/2", 0b010_1010 },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var text: [32]u8 = undefined;
+        const s = try Schedule.parse(try std.fmt.bufPrint(&text, "0 0 * * {s}", .{row[0]}), null);
+        try std.testing.expectEqual(row[1], s.cron.dow);
+    }
 }
 
 test "cron: L, 5L and #" {

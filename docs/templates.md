@@ -63,6 +63,23 @@ project (one with a `build.zig.zon`) it keeps your manifest, adds Anole to it
 and writes the template's files, stopping before it overwrites anything
 (including your `build.zig`).
 
+## `anole skill install`
+
+For a project that exists already:
+
+```
+anole skill install            # --project: .claude/skills/anole-zig here, and a line in AGENTS.md
+anole skill install --user     # $HOME/.claude/skills/anole-zig; AGENTS.md is not touched
+```
+
+The skill is the copy built into the CLI, so it matches the CLI's version;
+nothing is downloaded. `--project` needs a `build.zig.zon` or an `AGENTS.md`
+in the current directory, and writes nothing if a symlink on the way leads out
+of it. The copy gets a `.anole-version` file with that version and a SHA-256
+of its files: a copy you have not edited is updated by a later CLI, while an
+edited one, or one installed another way, is left as it is (exit 1) unless you
+give `--force`, which replaces the whole directory.
+
 ## Options
 
 | | |

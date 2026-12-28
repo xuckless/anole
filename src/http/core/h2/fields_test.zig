@@ -142,8 +142,13 @@ test "h2 fields: host and :authority" {
     // only says SHOULD).
     try expect(accepts(cat(base, &.{ .{ ":authority", "a.example" }, .{ "host", "b.example" } }), opts));
     var r: Request = .{};
-    // A bad host is dropped, a second one is malformed, an empty one too.
-    try expectEqual(Verdict.ignore, verdict(&r, "host", "user@a.example"));
+    // A bad host is malformed, a second one too, and an empty one.
+    for ([_][]const u8{ "user@a.example", "a.example/x", "a.example,b.example", ":443", "a.example:x" }) |v| {
+        errdefer std.debug.print("host {s}\n", .{v});
+        r = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, "host", v));
+    }
+    r = .{};
     try expectEqual(Verdict.ok, verdict(&r, "host", "a.example"));
     try expectEqual(Verdict.malformed, verdict(&r, "host", "a.example"));
     r = .{};
@@ -151,6 +156,16 @@ test "h2 fields: host and :authority" {
     // No userinfo in :authority.
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, ":authority", "user@a.example"));
+    // Only host[:port], as HTTP/1.1 takes a Host.
+    for ([_][]const u8{ "a.example/x", "a.example,b.example", ":443", "a.example:x", "a.example:1:2", "[::1" }) |v| {
+        errdefer std.debug.print(":authority {s}\n", .{v});
+        r = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, ":authority", v));
+    }
+    for ([_][]const u8{ "a.example:443", "[::1]:8080", "127.0.0.1" }) |v| {
+        r = .{};
+        try expectEqual(Verdict.ok, verdict(&r, ":authority", v));
+    }
     // Empty pseudo-header values are malformed.
     for ([_][]const u8{ ":method", ":scheme", ":path", ":authority" }) |name| {
         r = .{};
@@ -170,11 +185,16 @@ test "h2 fields: content-length" {
     try expectEqual(Verdict.malformed, verdict(&r, "content-length", "100"));
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, "content-length", "9223372036854775808"));
-    // A plain CONNECT drops it (its body is a tunnel).
-    r = .{};
-    for ([_]Field{ .{ ":method", "CONNECT" }, .{ ":authority", "a:443" }, .{ "content-length", "5" } }) |f| try expectEqual(Verdict.ok, verdict(&r, f[0], f[1]));
-    try expect(r.end());
-    try expect(r.content_length == null);
+    // A CONNECT drops it (its body is a tunnel), plain or extended.
+    for ([_][]const Field{
+        &.{ .{ ":method", "CONNECT" }, .{ ":authority", "a:443" }, .{ "content-length", "5" } },
+        &.{ .{ ":method", "CONNECT" }, .{ ":protocol", "websocket" }, .{ ":scheme", "https" }, .{ ":path", "/" }, .{ ":authority", "a" }, .{ "content-length", "5" } },
+    }) |head| {
+        r = .{};
+        for (head) |f| try expectEqual(Verdict.ok, r.field(f[0], f[1], .{ .connect_protocol = true }));
+        try expect(r.end());
+        try expect(r.content_length == null);
+    }
 }
 
 test "h2 fields: te and the connection-specific fields" {
@@ -267,9 +287,12 @@ test "h2 fields: an uppercase name is malformed, other bad bytes are dropped" {
     try expectEqual(Verdict.malformed, verdict(&r, "User-Agent", "x"));
     try expectEqual(Verdict.ignore, verdict(&r, "user agent", "x"));
     try expectEqual(Verdict.ignore, verdict(&r, "a\x00", "x"));
-    // The first bad byte decides.
-    try expectEqual(Verdict.ignore, verdict(&r, "a:B", "x"));
-    try expectEqual(Verdict.malformed, verdict(&r, "aB:", "x"));
+    // Uppercase wins over the other bad bytes, before or after them.
+    for ([_][]const u8{ "a:B", "aB:", "a b C" }) |name| {
+        var resp: fields.Response = .{};
+        try expectEqual(Verdict.malformed, verdict(&r, name, "x"));
+        try expectEqual(Verdict.malformed, resp.field(name, "x"));
+    }
     // Pseudo-headers: unknown, uppercase, a response's, or after a field.
     r = .{};
     try expectEqual(Verdict.malformed, verdict(&r, ":foo", "x"));
@@ -330,6 +353,8 @@ test "h2 fields: trailers" {
     try expectEqual(Verdict.malformed, r.trailer(":path", "/", .{}));
     try expectEqual(Verdict.malformed, r.trailer("connection", "close", .{}));
     try expectEqual(Verdict.ignore, r.trailer("x", " y", .{}));
+    // host has no place in trailers: dropped each time, empty or not.
+    for ([_][]const u8{ "b.example", "b.example", "" }) |v| try expectEqual(Verdict.ignore, r.trailer("host", v, .{}));
     // A fresh request's trailer refuses pseudo-headers too.
     r = .{};
     try expectEqual(Verdict.malformed, r.trailer(":method", "GET", .{}));

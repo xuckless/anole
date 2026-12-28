@@ -231,21 +231,25 @@ def live_tests(files):
 
 
 def step_filters():
-    """Build step name -> list of filters (None: the whole suite)."""
+    """Build step name -> (kind, filters): "fixed" steps ignore -Dtest-filter
+    (their filters are literals in build.zig); "replace" steps (test,
+    test-s3) take the -Dtest-filter values when given, else these defaults
+    (None: the whole suite)."""
     src = strip_comments(read(os.path.join(ROOT, "build.zig")))
     tests = {}
     for m in re.finditer(r"const\s+(\w+)\s*=\s*addSafeTest\(b,\s*\.\{(.*?)\}\);", src, re.S):
         fm = re.search(r"\.filters\s*=\s*(.*?)(?:,\s*\.use_llvm|$)", m.group(2), re.S)
         if fm:
             lits = re.findall(r"\"((?:[^\"\\]|\\.)*)\"", fm.group(1))
-            tests[m.group(1)] = [bytes(x, "utf-8").decode("unicode_escape") for x in lits]
+            kind = "replace" if "test_filters" in fm.group(1) else "fixed"
+            tests[m.group(1)] = (kind, [bytes(x, "utf-8").decode("unicode_escape") for x in lits])
     runs = {m.group(1): m.group(2) for m in re.finditer(r"const\s+(\w+)\s*=\s*b\.addRunArtifact\((\w+)\)", src)}
     steps = {}
     for m in re.finditer(r"b\.step\(\"([\w-]+)\"[^;]*?\.dependOn\(&(?:b\.addRunArtifact\((\w+)\)|(\w+))\.step\)", src, re.S):
         var = m.group(2) or runs.get(m.group(3))
         if var in tests:
             steps[m.group(1)] = tests[var]
-    steps["test"] = None
+    steps["test"] = ("replace", None)
     return steps
 
 
@@ -305,10 +309,9 @@ def main():
         for isvc, step, filters, at in invocations:
             if isvc != svc:
                 continue
-            if step == "test":
-                fl = filters
-            elif step in steps:
-                fl = steps[step] if filters is None or steps[step] is None else steps[step]
+            if step in steps:
+                kind, sfl = steps[step]
+                fl = filters if (kind == "replace" and filters is not None) else sfl
             else:
                 continue
             if fl is None or any(x in qname for x in fl):

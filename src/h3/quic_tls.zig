@@ -59,6 +59,7 @@ pub const Context = struct {
         errdefer c.SSL_CTX_free(ctx);
         // TLS 1.3 only, and the QUIC method, key callbacks and settings.
         if (c.ngtcp2_crypto_boringssl_configure_server_context(ctx) != 0) return error.TlsSetupFailed;
+        try dusty_tls.preferClientGroups(ctx);
         _ = c.SSL_CTX_set_mode(ctx, c.SSL_MODE_RELEASE_BUFFERS);
         c.SSL_CTX_set_alpn_select_cb(ctx, selectAlpn, @ptrCast(@constCast(if (options.hq_interop) &accept_h3_hq else &accept_h3)));
         // A session resumes only under the client-auth policy it was made

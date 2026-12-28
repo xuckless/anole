@@ -519,12 +519,12 @@ pub const UdpSocket = struct {
                 },
             };
             _ = s.stats.batches.fetchAdd(1, .monotonic);
-            s.dispatch(n, table);
+            s.dispatch(n, table) catch |err| return err;
             if (s.table != null) s.expireSessions();
         }
     }
 
-    fn dispatch(s: *UdpSocket, n: usize, table: *const UdpTable) void {
+    fn dispatch(s: *UdpSocket, n: usize, table: *const UdpTable) std.Io.Cancelable!void {
         const o = &s.group.service.options;
         var count: usize = 0;
         var dropped: u32 = 0;
@@ -561,16 +561,18 @@ pub const UdpSocket = struct {
         }
         if (table.batch) |f| {
             f(s.group.service.state, s, s.dgrams[0..count], dropped) catch |err| {
-                if (err != error.Canceled) log.debug("udp {s}: batch handler failed: {t}", .{ s.group.name, err });
+                if (err == error.Canceled) return error.Canceled;
+                log.debug("udp {s}: batch handler failed: {t}", .{ s.group.name, err });
             };
             return;
         }
         for (s.dgrams[0..count]) |*d| {
             if (s.table != null) {
-                s.sessionDatagram(table, d);
+                if (s.sessionDatagram(table, d)) return error.Canceled;
             } else if (table.datagram) |f| {
                 f(s.group.service.state, d) catch |err| {
-                    if (err != error.Canceled) log.debug("udp {s}: handler failed: {t}", .{ s.group.name, err });
+                    if (err == error.Canceled) return error.Canceled;
+                    log.debug("udp {s}: handler failed: {t}", .{ s.group.name, err });
                 };
             }
         }
@@ -578,7 +580,8 @@ pub const UdpSocket = struct {
 
     // -- Sessions ------------------------------------------------------------------
 
-    fn sessionDatagram(s: *UdpSocket, table: *const UdpTable, d: *Datagram) void {
+    /// True when the handler was canceled: stop dispatching, reader ends.
+    fn sessionDatagram(s: *UdpSocket, table: *const UdpTable, d: *Datagram) bool {
         const t = &s.table.?;
         const key = sessions_mod.PeerKey.of(d.remote);
         const now = s.nowNs();
@@ -586,14 +589,14 @@ pub const UdpSocket = struct {
         const node = t.get(key) orelse blk: {
             const node = t.open(key, now, .{ .socket_ = s, .remote_ = d.remote }) catch |err| {
                 if (err == error.Full) s.countDrop(.sessions_full, 1);
-                return;
+                return false;
             };
             const sess = &node.value;
             if (table.state_size > 0) {
                 std.debug.assert(table.state_align <= 16);
                 sess.state_buf = s.group.gpa.alignedAlloc(u8, .@"16", table.state_size) catch {
                     t.remove(node);
-                    return;
+                    return false;
                 };
                 table.state_init.?(sess.state_buf.ptr);
                 sess.context = sess.state_buf.ptr;
@@ -603,7 +606,7 @@ pub const UdpSocket = struct {
             if (table.session_open) |f| f(hstate, sess) catch |err| {
                 log.debug("udp {s}: session open failed: {t}", .{ s.group.name, err });
                 s.endSession(node, .local);
-                return;
+                return false;
             };
             break :blk node;
         };
@@ -612,11 +615,12 @@ pub const UdpSocket = struct {
         sess.last_local = d.local;
         const f = table.session_datagram.?;
         f(hstate, sess, d) catch |err| {
-            log.debug("udp {s}: session handler failed: {t}", .{ s.group.name, err });
+            if (err != error.Canceled) log.debug("udp {s}: session handler failed: {t}", .{ s.group.name, err });
             s.endSession(node, .local);
-            return;
+            return err == error.Canceled;
         };
         if (sess.close_requested) s.endSession(node, .local);
+        return false;
     }
 
     /// Runs `close`, frees the session's state and takes it out.

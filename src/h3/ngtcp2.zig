@@ -1,6 +1,6 @@
 //! ngtcp2 bindings: the translate-c output (`c`) plus typed wrappers for every public
 //! function-like macro in ngtcp2.h that splices a *_VERSION constant into a `*_versioned`
-//! symbol (17 in ngtcp2 1.25.0).
+//! symbol (17 in ngtcp2 1.26.0).
 //!
 //! translate-c (zig-0.17.x) does translate these macros, but as `pub inline fn` with
 //! `anytype` parameters and an `@TypeOf(...)` return, so a wrong argument type is only

@@ -19,7 +19,7 @@ const log = std.log.scoped(.anole);
 
 /// The driver's name and version in the handshake's client metadata.
 pub const driver_name = "anole";
-pub const driver_version = "0.7.1";
+pub const driver_version = "0.7.2";
 
 /// Request IDs, unique in the process.
 var next_request_id: std.atomic.Value(i32) = .init(1);
@@ -42,11 +42,16 @@ pub const Address = struct {
             return .{ .text = text, .host = text, .unix = true };
         if (std.mem.startsWith(u8, text, "[")) {
             const close = std.mem.indexOfScalar(u8, text, ']') orelse return .{ .text = text, .host = text };
-            const port = if (close + 2 <= text.len) std.fmt.parseInt(u16, text[close + 2 ..], 10) catch 27017 else 27017;
+            if (close + 1 >= text.len or text[close + 1] != ':') return .{ .text = text, .host = text };
+            const port = std.fmt.parseInt(u16, text[close + 2 ..], 10) catch return .{ .text = text, .host = text };
+            if (port == 0) return .{ .text = text, .host = text };
             return .{ .text = text, .host = text[1..close], .port = port };
         }
         const colon = std.mem.lastIndexOfScalar(u8, text, ':') orelse return .{ .text = text, .host = text };
-        return .{ .text = text, .host = text[0..colon], .port = std.fmt.parseInt(u16, text[colon + 1 ..], 10) catch 27017 };
+        if (colon == 0) return .{ .text = text, .host = text };
+        const port = std.fmt.parseInt(u16, text[colon + 1 ..], 10) catch return .{ .text = text, .host = text };
+        if (port == 0) return .{ .text = text, .host = text };
+        return .{ .text = text, .host = text[0..colon], .port = port };
     }
 };
 
@@ -307,8 +312,9 @@ pub const Connection = struct {
                 var conv = try newConversation(arena, self.io, sm, c);
                 return self.scramFull(arena, settings, c, &conv);
             },
-            .plain => return self.plain(c),
+            .plain => return self.plain(arena, c),
             .x509 => {
+                // The hello's answer is the login: it has no `ok` of its own.
                 if (x509_speculative and speculative != null) return;
                 return self.x509(c);
             },
@@ -378,9 +384,9 @@ pub const Connection = struct {
         return reply.body.dupe(arena);
     }
 
-    fn plain(self: *Connection, c: uri.Credential) !void {
-        var buf: [1024]u8 = undefined;
-        const payload = std.fmt.bufPrint(&buf, "\x00{s}\x00{s}", .{ c.username.?, c.password.? }) catch return error.CredentialTooLong;
+    fn plain(self: *Connection, arena: std.mem.Allocator, c: uri.Credential) !void {
+        const payload = try std.fmt.allocPrint(arena, "\x00{s}\x00{s}", .{ c.username.?, c.password.? });
+        defer std.crypto.secureZero(u8, payload);
         var m = try self.begin();
         try m.b.append("saslStart", .{ .int32 = 1 });
         try m.b.append("mechanism", .{ .string = "PLAIN" });
@@ -388,7 +394,6 @@ pub const Connection = struct {
         try m.b.append("autoAuthorize", .{ .int32 = 1 });
         try m.b.append("$db", .{ .string = c.source });
         try m.endBody();
-        std.crypto.secureZero(u8, &buf);
         const reply = try self.roundTrip(&m);
         if (!sdam.okOf(reply.body)) return authError(self, reply.body);
     }

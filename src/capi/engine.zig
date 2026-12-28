@@ -3619,8 +3619,8 @@ pub const Head = struct {
         n += req.params.count() * 2 * @sizeOf(abi.Span);
         n += methodName(req).len + req.url.len + h.body.len + h.remote.len + req.listener.name.len + req.id.len + h.claims.len + h.subprotocol.len;
         for (req.headers.keys[0..nh], req.headers.values[0..nh]) |k, v| n += k.len + v.len;
-        var it = req.params.map.iterator();
-        while (it.next()) |kv| n += kv.key_ptr.len + kv.value_ptr.len;
+        var it = req.params.iterator();
+        while (it.next()) |kv| n += kv.key.len + kv.value.len;
         // Mutual TLS: the client's certificate (DER) last.
         if (req.peerCertificate()) |der| n += der.len;
         return abi.alignUp(n);
@@ -3657,10 +3657,10 @@ pub const Head = struct {
             spans[k + 1] = put(out, &pos, hv, false);
             k += 2;
         }
-        var it = req.params.map.iterator();
+        var it = req.params.iterator();
         while (it.next()) |kv| {
-            spans[k] = put(out, &pos, kv.key_ptr.*, false);
-            spans[k + 1] = put(out, &pos, kv.value_ptr.*, false);
+            spans[k] = put(out, &pos, kv.key, false);
+            spans[k + 1] = put(out, &pos, kv.value, false);
             k += 2;
         }
         const body = put(out, &pos, h.body, false);

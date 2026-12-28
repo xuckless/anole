@@ -17,7 +17,7 @@ const alloc = std.testing.allocator;
 const testing = std.testing;
 
 /// How often each route's handler ran.
-var runs: [22]std.atomic.Value(u32) = @splat(.init(0));
+var runs: [23]std.atomic.Value(u32) = @splat(.init(0));
 /// Bumped by the middleware before the cache, on every request.
 var seq: std.atomic.Value(u32) = .init(0);
 
@@ -117,6 +117,14 @@ const Routes = struct {
     }
 
     /// More headers than a response's table starts with (16, a sink's 8).
+    /// A header taken back: its slot past `len` still holds it.
+    fn removed(_: *Request, res: *Response) !void {
+        count(22);
+        try res.header("Cache-Control", "private");
+        _ = res.headers.remove("Cache-Control");
+        res.body = "kept";
+    }
+
     fn many(_: *Request, res: *Response) !void {
         count(15);
         for (0..20) |i| try res.header(try std.fmt.allocPrint(res.arena, "X-H{d}", .{i}), "v");
@@ -281,18 +289,21 @@ test "ResponseCache: no-store, private, Set-Cookie and a 5xx are not kept; a 404
     app.get("/cookie", handlers.cached(ttl, Routes.cookie));
     app.get("/missing", handlers.cached(ttl, Routes.missing));
     app.get("/broken", handlers.cached(ttl, Routes.broken));
+    app.get("/removed", handlers.cached(ttl, Routes.removed));
     const Check = struct {
         fn run(c: Ctx) !void {
             for (0..2) |_| {
                 _ = try c.get(.get, "/no-store", &.{});
                 _ = try c.get(.get, "/private", &.{});
                 _ = try c.get(.get, "/cookie", &.{});
+                _ = try c.get(.get, "/removed", &.{});
                 try testing.expectEqual(http.Status.internal_server_error, (try c.get(.get, "/broken", &.{})).status);
             }
             try testing.expectEqual(@as(u32, 2), ran(2));
             try testing.expectEqual(@as(u32, 2), ran(3));
             try testing.expectEqual(@as(u32, 2), ran(4));
             try testing.expectEqual(@as(u32, 2), ran(8));
+            try testing.expectEqual(@as(u32, 1), ran(22));
             try testing.expectEqual(http.Status.not_found, (try c.get(.get, "/missing", &.{})).status);
             try testing.expectEqual(http.Status.not_found, (try c.get(.get, "/missing", &.{})).status);
             try testing.expectEqual(@as(u32, 1), ran(7));

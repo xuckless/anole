@@ -147,6 +147,27 @@ fn expectPagesByBytes(hooks: *wh.Client, c: *anole.db.Ctx, owner: ?[]const u8) !
     try testing.expectEqualDeep(want.items, got.items);
 }
 
+test "pg: live webhooks: a publishIn that rolled back is enqueued by the next publish" {
+    var f: Fixture = undefined;
+    try f.init(.libc_c);
+    defer f.deinit();
+    const jc = try f.jobs();
+    defer jc.deinit();
+    const hooks = try f.hooks(jc);
+    defer hooks.deinit();
+    try jc.start(null, null, null);
+    try hooks.start(null, null, null);
+    _ = try hooks.createEndpoint(&f.c, .{ .owner = "acme", .url = "http://localhost:9/hook" });
+    const event: wh.EventHead = .{ .owner = "acme", .type = "t", .id = "msg_tx" };
+    {
+        var tx = try f.pgc.begin(&f.c, .{});
+        defer tx.deinit();
+        try testing.expectEqual(@as(u32, 1), (try hooks.publishIn(&tx, &f.c, event, .{})).deliveries);
+        try tx.rollback(&f.c);
+    }
+    try testing.expectEqual(@as(u32, 1), (try hooks.publish(&f.c, event, .{})).deliveries);
+}
+
 test "pg: live webhooks: messages page in byte order on a database whose collation is ICU en-US" {
     var f: Fixture = undefined;
     try f.init(.icu_en_us);

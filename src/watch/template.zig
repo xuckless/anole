@@ -44,6 +44,7 @@ pub const Template = struct {
     /// Parses `text` into segments owned by `gpa` (and the strings in them).
     /// `mongodb`: `{db}`, `{collection}` and `{key}` are allowed.
     pub fn parse(gpa: std.mem.Allocator, text: []const u8, mongodb: bool) ParseError!Template {
+        if (text.len == 0) return error.InvalidTemplate;
         var list: std.ArrayList(Segment) = .empty;
         errdefer {
             for (list.items) |seg| freeSegment(gpa, seg);
@@ -198,7 +199,7 @@ test "Template: placeholders, prefix, fixed text" {
 
 test "Template: bad templates" {
     const gpa = std.testing.allocator;
-    for ([_][]const u8{ "{", "a{b", "{nope}", "x}y", "{data.}", "{data.a{b}}", "{}" }) |bad| {
+    for ([_][]const u8{ "", "{", "a{b", "{nope}", "x}y", "{data.}", "{data.a{b}}", "{}" }) |bad| {
         try std.testing.expectError(error.InvalidTemplate, Template.parse(gpa, bad, true));
     }
 }

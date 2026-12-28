@@ -307,7 +307,7 @@ optional. `isOpen()` is false once the handshake failed, after a GOAWAY or
 after `close`, and `s.resetCode()` is the application error code of the
 server's RESET_STREAM. `anole.h3` exports the names `anole.h2` does:
 `ClientConnection`, `Stream`, `Header`, `ConnectOptions`, `RequestOptions`,
-`StreamError` and `version()` ("ngtcp2/1.25.0 nghttp3/1.18.0", against
+`StreamError` and `version()` ("ngtcp2/1.26.0 nghttp3/1.19.0", against
 `anole.h2.version()`'s "anole-h2": the HTTP/2 client and server run on
 Anole's own protocol core, with no C library under them).
 

@@ -43,7 +43,10 @@ pub const Flags = packed struct(u8) {
     /// The client role: the request was HEAD, so the response has no body
     /// (nghttp2's NGHTTP2_HTTP_FLAG_METH_HEAD).
     head_request: bool = false,
-    _: u1 = 0,
+    /// The request was CONNECT: its body is a tunnel, so HEADERS after the
+    /// head are malformed (RFC 9113 §8.5). For the client role, false again
+    /// once a final head other than 2xx refused the tunnel.
+    connect: bool = false,
 };
 
 /// One stream. END_STREAM received and sent are the state (half_closed_remote

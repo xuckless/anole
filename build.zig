@@ -911,7 +911,7 @@ pub fn build(b: *std.Build) void {
     // test-compile-errors: routes and calls the compiler must refuse, each a
     // tiny file in tests/compile_errors with the message it must give.
     {
-        const cases = [_]struct { file: []const u8, contains: []const u8 }{
+        const cases = [_]struct { file: []const u8, contains: []const u8, in_build: bool = true }{
             .{ .file = "01_wildcard_not_last", .contains = "anole: route GET /a/*x/b: a wildcard (*x) must be the last segment" },
             .{ .file = "02_duplicate_param", .contains = "names the parameter \"id\" twice" },
             .{ .file = "03_query_in_path", .contains = "read the query with req.query, req.bindQuery or anole.In(.{ .query = T }))" },
@@ -926,9 +926,13 @@ pub fn build(b: *std.Build) void {
             .{ .file = "12_rename_on_fallback_type", .contains = "structs, ?T and []const T" },
             .{ .file = "13_empty_path_on_server", .contains = "anole: route GET : must start with '/'" },
             .{ .file = "14_doc_cached_on_post", .contains = "it cannot wrap a POST route" },
+            .{ .file = "15_job_handler_without_job", .contains = "it takes (*anole.jobs.Job, the args), with the server's state first on a server with state", .in_build = features.jobs },
+            // The server's state is *State: a handler asking for another type.
+            .{ .file = "16_job_handler_wrong_state", .contains = "expected type '*u32', found '*16_job_handler_wrong_state.State'", .in_build = features.jobs },
         };
         const ce_step = b.step("test-compile-errors", "Check that bad routes and calls are compile errors with the right message");
         for (cases) |c| {
+            if (!c.in_build) continue;
             const obj = b.addObject(.{
                 .name = c.file,
                 .root_module = b.createModule(.{

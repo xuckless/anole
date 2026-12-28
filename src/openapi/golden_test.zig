@@ -271,6 +271,40 @@ test "name clash, and rename" {
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"User\"") != null);
 }
 
+test "an explicit operationId in a suffix's place does not stop the next free one" {
+    var app = try server_mod.App.init(alloc, .{ .executors = .exact(1) });
+    defer app.deinit();
+    app.get("/a", handlers.doc(.{ .operation_id = "getX" }, secret));
+    app.get("/b", handlers.doc(.{ .operation_id = "getX_2" }, secret));
+    app.get("/c", handlers.doc(.{ .operation_id = "getX" }, secret));
+    const doc = try app.openapiDocument(alloc);
+    defer alloc.free(doc);
+    try std.testing.expect(std.mem.indexOf(u8, doc, "\"getX_3\"") != null);
+}
+
+/// Declares a role and no security of its own.
+const Audited = struct {
+    pub const openapi: root.MiddlewareDoc = .{ .roles = &.{"auditor"} };
+
+    pub fn execute(_: *const Audited, _: *Request, _: *Response, next: anytype) !void {
+        return next.call();
+    }
+};
+
+test "roles of a middleware without security join the requirement" {
+    var app = try server_mod.App.init(alloc, .{ .executors = .exact(1) });
+    defer app.deinit();
+    const keyed = app.group("/service", .{ auth.apikey.Middleware.init(.{ .ptr = null, .lookup = lookupKey }), Audited{} });
+    keyed.get("/stats", secret);
+    const doc = try app.openapiDocument(alloc);
+    defer alloc.free(doc);
+    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, doc, .{});
+    defer parsed.deinit();
+    const stats = parsed.value.object.get("paths").?.object.get("/service/stats").?.object.get("get").?;
+    const requirement = stats.object.get("security").?.array.items[0].object;
+    try std.testing.expectEqualStrings("auditor", requirement.values()[0].array.items[0].string);
+}
+
 // ------------------------------------------------------------------ serving
 
 test "served when allowed: the document and the page" {

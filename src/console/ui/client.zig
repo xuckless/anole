@@ -73,6 +73,9 @@ pub const Conn = struct {
                 switch (frame) {
                     .hello => |h| {
                         if (h.proto != protocol.proto) return error.Version;
+                        // A real server's hello always names the app and its
+                        // supervisor; anything else is not a console server.
+                        if (h.app == null or h.supervisor == null) return error.BadFrame;
                         const a = self.hello_arena.allocator();
                         // Keep a copy that lives as long as the connection.
                         const copy = protocol.decode(a, line) catch return error.OutOfMemory;
@@ -204,7 +207,7 @@ test "client: the handshake reads the hello; requests carry increasing ids and t
         sys.close(to_server[0]);
         sys.close(to_server[1]);
     }
-    const hello = "{\"t\":\"hello\",\"proto\":1,\"anole\":\"0.3.0\",\"app\":{\"name\":\"api\",\"pid\":7},\"allow\":{\"reload\":true},\"extra\":1}\n";
+    const hello = "{\"t\":\"hello\",\"proto\":1,\"anole\":\"0.3.0\",\"app\":{\"name\":\"api\",\"pid\":7},\"allow\":{\"reload\":true},\"supervisor\":{\"kind\":\"none\"},\"extra\":1}\n";
     try sys.writeAll(to_client[1], hello);
     try c.handshake("anole 0.3.0", 100, fakeNow);
     try std.testing.expectEqualStrings("api", c.hello.?.app.?.name);

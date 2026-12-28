@@ -21,6 +21,7 @@
 //! Nothing is allocated or kept: the slices are the caller's.
 
 const std = @import("std");
+const isHost = @import("../target.zig").isHost;
 
 pub const Verdict = enum { ok, ignore, malformed };
 
@@ -78,26 +79,21 @@ pub const Request = struct {
             if (tok == null or is_trailer or r.seen.pseudo_disallowed) return .malformed;
         } else {
             r.seen.pseudo_disallowed = true;
-            // nghttp2_check_nonempty_header_name: the first byte that is
-            // not a lowercase token byte decides.
-            for (name) |ch| switch (name_chars[ch]) {
-                1 => {},
-                2 => return .malformed, // field names are lowercase, no exceptions
-                else => return .ignore,
-            };
+            const v = regularName(name);
+            if (v != .ok) return v;
         }
-        return r.onRequestField(tok, name, value, opts);
+        return r.onRequestField(tok, name, value, is_trailer, opts);
     }
 
     /// http_request_on_header.
-    /// (Its trailer flag matters only to nghttp2's priority parse.)
-    fn onRequestField(r: *Request, tok: ?Token, name: []const u8, value: []const u8, opts: Opts) Verdict {
+    fn onRequestField(r: *Request, tok: ?Token, name: []const u8, value: []const u8, is_trailer: bool, opts: Opts) Verdict {
         const t = tok orelse {
             if (name[0] == ':') return .malformed;
             return if (validValueRfc9113(value)) .ok else .ignore;
         };
         switch (t) {
-            .authority => if (!check(authority_chars_no_at, value) or !r.pseudo(value, .authority)) return .malformed,
+            // host[:port], as HTTP/1.1 takes a Host: stricter than nghttp2.
+            .authority => if (!isHost(value) or !r.pseudo(value, .authority)) return .malformed,
             .method => {
                 if (!validMethod(value) or !r.pseudo(value, .method)) return .malformed;
                 if (std.mem.eql(u8, value, "CONNECT")) {
@@ -124,8 +120,10 @@ pub const Request = struct {
                 if (!validValueRfc9113(value)) return .malformed;
             },
             .host => {
-                if (!check(authority_chars_no_at, value)) return .ignore;
-                if (!r.pseudo(value, .host)) return .malformed;
+                // Routing is settled by the head (nghttp2 master). There it
+                // is checked as :authority is: stricter than nghttp2.
+                if (is_trailer) return .ignore;
+                if (!isHost(value) or !r.pseudo(value, .host)) return .malformed;
             },
             .content_length => {
                 if (r.content_length != null) return .malformed;
@@ -154,13 +152,11 @@ pub const Request = struct {
     /// it is malformed.
     pub fn end(r: *Request) bool {
         const s = r.seen;
-        if (!s.protocol and s.connect) {
-            // A plain CONNECT (RFC 9113 §8.5): :authority, no :scheme or
-            // :path; its body is a tunnel, so content-length is moot.
-            if (s.scheme or s.path or !s.authority) return false;
-            r.content_length = null;
-            return true;
-        }
+        // A CONNECT's body is a tunnel, with :protocol too (nghttp2 1.71):
+        // content-length is moot.
+        if (s.connect) r.content_length = null;
+        // A plain CONNECT (RFC 9113 §8.5): :authority, no :scheme or :path.
+        if (!s.protocol and s.connect) return !s.scheme and !s.path and s.authority;
         if (!(s.method and s.path and s.scheme) or !(s.authority or s.host)) return false;
         // Extended CONNECT (RFC 8441 §4).
         if (s.protocol and (!s.connect or !s.authority)) return false;
@@ -202,11 +198,8 @@ pub const Response = struct {
             if (tok == null or is_trailer or r.pseudo_disallowed) return .malformed;
         } else {
             r.pseudo_disallowed = true;
-            for (name) |ch| switch (name_chars[ch]) {
-                1 => {},
-                2 => return .malformed,
-                else => return .ignore,
-            };
+            const v = regularName(name);
+            if (v != .ok) return v;
         }
         const t = tok orelse return if (validValueRfc9113(value)) .ok else .ignore;
         switch (t) {
@@ -246,6 +239,19 @@ pub const Response = struct {
         return r.status != null;
     }
 };
+
+/// nghttp2_check_nonempty_header_name (1.71): an uppercase letter anywhere is
+/// malformed (RFC 9113 §8.2.1, no exceptions), else any other byte that is no
+/// token byte drops the field.
+fn regularName(name: []const u8) Verdict {
+    var v: Verdict = .ok;
+    for (name) |ch| switch (name_chars[ch]) {
+        1 => {},
+        2 => return .malformed,
+        else => v = .ignore,
+    };
+    return v;
+}
 
 /// parse_status_code: three digits, the first not 0.
 fn parseStatus(s: []const u8) ?u16 {
@@ -356,8 +362,6 @@ const path_chars = table(range('!', '~'), true);
 const authority_symbols = "!$%&'()*+,-.:;=[]_~";
 /// VALID_AUTHORITY_CHARS (nghttp2_helper.c).
 const authority_chars = table(authority_symbols ++ "@" ++ digits ++ lower ++ upper, false);
-/// nghttp2_http.c's copy, without '@' (no userinfo in :authority or host).
-const authority_chars_no_at = table(authority_symbols ++ digits ++ lower ++ upper, false);
 
 fn check(comptime t: [256]u8, s: []const u8) bool {
     for (s) |ch| if (t[ch] == 0) return false;

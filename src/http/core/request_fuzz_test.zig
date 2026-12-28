@@ -108,10 +108,10 @@ fn transcript(arena: std.mem.Allocator, raw: []const u8, step: usize, buf_len: u
 
     if (router.findHandler(&req)) |route| {
         try w.print("route {}\n", .{route != null});
-        var params = req.params.map.iterator();
+        var params = req.params.iterator();
         while (params.next()) |e| {
             // A parameter is a piece of the path.
-            try std.testing.expect(std.mem.indexOf(u8, req.url, e.value_ptr.*) != null);
+            try std.testing.expect(std.mem.indexOf(u8, req.url, e.value) != null);
         }
         try w.print("query {d}\n", .{req.query.count()});
     } else |err| try w.print("route: {t}\n", .{err});

@@ -135,6 +135,11 @@ pub const Memory = struct {
         const self = me(ptr);
         self.lock();
         defer self.unlock();
+        return insertLocked(self, now, job);
+    }
+
+    /// `insert` with the lock already held (for `cronTick`'s atomicity).
+    fn insertLocked(self: *Memory, now: Time, job: store.NewJob) anyerror!root.Enqueued {
         if (job.unique) |u| {
             if (self.uniques.get(u.key)) |existing| return .{ .id = existing, .inserted = false };
         }
@@ -495,16 +500,17 @@ pub const Memory = struct {
 
     fn cronTick(ptr: *anyopaque, now: Time, name: []const u8, spec: []const u8, tick: Time, job: ?store.NewJob) anyerror!store.CronTick {
         const self = me(ptr);
-        {
-            self.lock();
-            defer self.unlock();
-            if (self.crons.get(name)) |c| {
-                if (c.last_tick) |lt| if (lt.us >= tick.us) return .{ .recorded = false };
-            }
-            try self.cronPut(name, spec, tick);
+        self.lock();
+        defer self.unlock();
+        if (self.crons.get(name)) |c| {
+            if (c.last_tick) |lt| if (lt.us >= tick.us) return .{ .recorded = false };
         }
-        if (job) |j| return .{ .recorded = true, .enqueued = try insert(ptr, now, j) };
-        return .{ .recorded = true };
+        // Insert before recording: a failed insert must not consume the
+        // tick. (If recording then fails, the job's unique key absorbs the
+        // refire on the next round.)
+        const enqueued: ?root.Enqueued = if (job) |j| try insertLocked(self, now, j) else null;
+        try self.cronPut(name, spec, tick);
+        return .{ .recorded = true, .enqueued = enqueued };
     }
 
     fn leaderTake(ptr: *anyopaque, owner: []const u8, now: Time, ttl: root.Duration) anyerror!bool {

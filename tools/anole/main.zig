@@ -7,11 +7,12 @@
 //!     anole new <dir> [--template <name>] [--anole <ref>] [--anole-path <dir>] [--no-fetch] [--force]
 //!     anole init [--template <name>] [--anole <ref>] [--anole-path <dir>] [--no-fetch] [--force]
 //!     anole templates
+//!     anole skill install [--project|--user] [--force]
 //!     anole console [<name>|<pid>|<socket path>] [options]
 //!     anole version
 //!     anole help [command]
 //!
-//! Exit codes: 0 ok; 1 usage; 2 directory not empty or a file exists; 3 `zig`
+//! Exit codes: 0 ok; 1 usage, or `skill install` left a copy as it is; 2 directory not empty or a file exists; 3 `zig`
 //! not found; 4 `zig init` or `zig fetch` failed.
 const std = @import("std");
 const options = @import("cli_options");
@@ -39,9 +40,12 @@ pub const exit_zig_failed = 4;
 
 const repo_url = "git+https://github.com/xuckless/anole";
 
-/// Where `anole new` and `anole init` write the agent skill, and the line
-/// they add to the project's AGENTS.md.
+/// Where the agent skill goes, in a project or in $HOME, and the line added to a
+/// project's AGENTS.md.
 const skill_dir = ".claude/skills/anole-zig";
+/// In the installed copy: the CLI version that wrote it, then the SHA-256 of the
+/// files it wrote, so a later CLI can tell an unmodified copy from an edited one.
+const marker_name = ".anole-version";
 const agents_line = "This project uses Anole; agents: load the anole-zig skill in .claude/skills/anole-zig/ before writing server code.\n";
 
 /// The process environment, for NO_COLOR and the like.
@@ -69,14 +73,14 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     environ = init.minimal.environ;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const code = run(gpa, io, args[1..]) catch |err| {
+    const code = run(gpa, io, args[1..], init.environ_map.get("HOME")) catch |err| {
         std.debug.print("anole: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     if (code != 0) std.process.exit(code);
 }
 
-fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
+fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, home: ?[]const u8) !u8 {
     if (args.len == 0) {
         try say(io, usage_text, .{});
         return exit_usage;
@@ -84,6 +88,15 @@ fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "new")) return newCommand(gpa, io, args[1..], .new);
     if (std.mem.eql(u8, cmd, "init")) return newCommand(gpa, io, args[1..], .init);
+    if (std.mem.eql(u8, cmd, "skill")) {
+        if (args.len == 1) {
+            try say(io, "{s}", .{skill_help});
+            return 0;
+        }
+        const report = try skillCommand(gpa, io, args[1..], Io.Dir.cwd(), home);
+        if (report.code == 0) try say(io, "{s}", .{report.message}) else std.debug.print("{s}", .{report.message});
+        return report.code;
+    }
     if (std.mem.eql(u8, cmd, "console")) return console_cmd.command(gpa, io, args[1..], .{ .get = consoleEnv });
     if (std.mem.eql(u8, cmd, "templates")) {
         try listTemplates(io);
@@ -96,10 +109,8 @@ fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
         return 0;
     }
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        const topic: ?[]const u8 = if (args.len > 1) args[1] else null;
-        const is_new = topic != null and (std.mem.eql(u8, topic.?, "new") or std.mem.eql(u8, topic.?, "init"));
-        const text = if (is_new) new_help else if (topic != null and std.mem.eql(u8, topic.?, "console")) console_cmd.help_text else usage_text;
-        try say(io, "{s}", .{text});
+        const topic: []const u8 = if (args.len > 1) args[1] else "";
+        try say(io, "{s}", .{help_topics.get(topic) orelse usage_text});
         return 0;
     }
     std.debug.print("anole: unknown command \"{s}\"\n\n{s}", .{ cmd, usage_text });
@@ -113,6 +124,7 @@ const usage_text =
     \\  anole new <dir> [--template <name>] [--anole <ref>] [--anole-path <dir>] [--no-fetch] [--force]
     \\  anole init [--template <name>] [--anole <ref>] [--anole-path <dir>] [--no-fetch] [--force]
     \\  anole templates
+    \\  anole skill install [--project|--user] [--force]
     \\  anole console [<name>|<pid>|<socket path>] [options]
     \\  anole version
     \\  anole help [command]
@@ -135,6 +147,25 @@ const new_help =
     \\
 ;
 
+const skill_help =
+    \\anole skill install: install the anole-zig agent skill (the copy of this CLI's version)
+    \\
+    \\  --project   into .claude/skills/anole-zig of the current directory, which needs a
+    \\              build.zig.zon or an AGENTS.md, and add a line about it to AGENTS.md (default)
+    \\  --user      into $HOME/.claude/skills/anole-zig
+    \\  --force     replace a copy that was edited or installed by hand
+    \\
+    \\An unmodified copy that `anole` wrote is updated; any other one is left as it is.
+    \\
+;
+
+const help_topics: std.StaticStringMap([]const u8) = .initComptime(.{
+    .{ "new", new_help },
+    .{ "init", new_help },
+    .{ "skill", skill_help },
+    .{ "console", console_cmd.help_text },
+});
+
 /// What `anole new` was asked for.
 pub const NewArgs = struct {
     dir: []const u8,
@@ -145,24 +176,29 @@ pub const NewArgs = struct {
     force: bool = false,
 };
 
-pub const ArgError = error{ MissingDir, UnknownOption, MissingValue, ConflictingDependency, ExtraArgument };
+pub const ArgError = error{ Help, MissingDir, UnknownOption, MissingValue, ConflictingDependency, ExtraArgument };
 
 /// Parses the arguments after `new`.
 pub fn parseNewArgs(args: []const []const u8) ArgError!NewArgs {
-    return parseArgs(args, true);
+    var at: usize = 0;
+    return parseArgs(args, true, &at);
 }
 
 /// Parses the arguments after `init`: the directory is the current one.
 pub fn parseInitArgs(args: []const []const u8) ArgError!NewArgs {
-    return parseArgs(args, false);
+    var at: usize = 0;
+    return parseArgs(args, false, &at);
 }
 
-fn parseArgs(args: []const []const u8, comptime want_dir: bool) ArgError!NewArgs {
+/// `at` is left on the argument an error is about.
+fn parseArgs(args: []const []const u8, want_dir: bool, at: *usize) ArgError!NewArgs {
     var out: NewArgs = .{ .dir = if (want_dir) "" else "." };
     var have_dir = !want_dir;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
+        at.* = i;
+        if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) return error.Help;
         if (std.mem.eql(u8, a, "--template") or std.mem.eql(u8, a, "--anole") or std.mem.eql(u8, a, "--anole-path")) {
             i += 1;
             if (i == args.len) return error.MissingValue;
@@ -173,7 +209,7 @@ fn parseArgs(args: []const []const u8, comptime want_dir: bool) ArgError!NewArgs
             out.no_fetch = true;
         } else if (std.mem.eql(u8, a, "--force")) {
             out.force = true;
-        } else if (std.mem.startsWith(u8, a, "--")) {
+        } else if (std.mem.startsWith(u8, a, "-")) {
             return error.UnknownOption;
         } else if (!have_dir) {
             out.dir = a;
@@ -192,14 +228,22 @@ fn newCommand(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, mode: 
     defer gpa.free(list);
     for (args, list) |a, *out| out.* = a;
     const cmd_name = if (mode == .new) "new" else "init";
-    const parsed = (if (mode == .new) parseNewArgs(list) else parseInitArgs(list)) catch |err| {
-        std.debug.print("anole {s}: {s}\n\n{s}", .{ cmd_name, switch (err) {
+    var at: usize = 0;
+    const parsed = parseArgs(list, mode == .new, &at) catch |err| {
+        const problem = switch (err) {
+            error.Help => {
+                try say(io, "{s}", .{new_help});
+                return 0;
+            },
             error.MissingDir => "give a directory: anole new <dir>",
             error.UnknownOption => "unknown option",
             error.MissingValue => "an option is missing its value",
             error.ConflictingDependency => "--anole and --anole-path cannot be used together",
             error.ExtraArgument => if (mode == .new) "one directory only" else "init works in the current directory; it takes no directory",
-        }, new_help });
+        };
+        // The argument itself, when the mistake is one argument.
+        const named = err == error.UnknownOption or err == error.MissingValue;
+        std.debug.print("anole {s}: {s}{s}{s}\n\n{s}", .{ cmd_name, problem, if (named) ": " else "", if (named) list[at] else "", new_help });
         return exit_usage;
     };
 
@@ -275,25 +319,10 @@ fn newCommand(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, mode: 
     }
     // The agent skill, unless the project has one (installed another way),
     // and its line in AGENTS.md, added to one that lacks it.
-    if (exists(io, dir, skill_dir)) {
+    if (try writeSkill(gpa, io, dir, .keep) == .kept) {
         std.debug.print("anole {s}: {s} exists; left as it is\n", .{ cmd_name, skill_dir });
-    } else for (skills.anole_zig) |f| {
-        const path = try std.fs.path.join(gpa, &.{ skill_dir, f.path });
-        defer gpa.free(path);
-        try dir.createDirPath(io, std.fs.path.dirname(path).?);
-        try dir.writeFile(io, .{ .sub_path = path, .data = f.data });
     }
-    const agents = dir.readFileAlloc(io, "AGENTS.md", gpa, .limited(1 << 20)) catch |err| switch (err) {
-        error.FileNotFound => try gpa.dupe(u8, ""),
-        else => return err,
-    };
-    defer gpa.free(agents);
-    if (std.mem.find(u8, agents, skill_dir) == null) {
-        const sep: []const u8 = if (agents.len == 0) "" else if (std.mem.endsWith(u8, agents, "\n")) "\n" else "\n\n";
-        const text = try std.mem.concat(gpa, u8, &.{ agents, sep, agents_line });
-        defer gpa.free(text);
-        try dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = text });
-    }
+    try addAgentsLine(gpa, io, dir);
 
     // 5. The dependency.
     if (existing_project and std.mem.find(u8, zon_bytes, ".anole = ") != null) {
@@ -331,6 +360,181 @@ fn newCommand(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, mode: 
         try say(io, "added the {s} template (anole v{s}) to {s}\n{s}", .{ template.name, options.version, if (std.mem.eql(u8, parsed.dir, ".")) "this directory" else parsed.dir, template.next_steps });
     }
     return 0;
+}
+
+// ------------------------------------------------------------------ the skill
+
+/// What may happen to a copy that is already there.
+const Existing = enum { keep, update, replace };
+/// The copy at `skill_dir`: none; this CLI's own; an unmodified one of another
+/// build; or one that was edited, or installed by hand.
+const Copy = enum { absent, current, stale, foreign };
+const Outcome = enum { installed, updated, up_to_date, kept };
+
+/// Writes the skill and its marker under `root`.
+fn writeSkill(gpa: std.mem.Allocator, io: Io, root: Io.Dir, existing: Existing) !Outcome {
+    const copy: Copy = if (existing != .keep) try copyState(gpa, io, root) else if (exists(io, root, skill_dir)) .foreign else .absent;
+    const outcome: Outcome = switch (copy) {
+        .absent => .installed,
+        .current => .up_to_date,
+        .stale => .updated,
+        .foreign => if (existing == .replace) .updated else .kept,
+    };
+    if (outcome == .up_to_date or outcome == .kept) return outcome;
+    // The whole directory goes, so no file of the old copy is left behind (a
+    // symlink is removed, not followed).
+    if (outcome == .updated) try root.deleteTree(io, skill_dir);
+    var dir = try root.createDirPathOpen(io, skill_dir, .{});
+    defer dir.close(io);
+    for (skills.anole_zig) |f| {
+        if (std.fs.path.dirname(f.path)) |parent| try dir.createDirPath(io, parent);
+        try dir.writeFile(io, .{ .sub_path = f.path, .data = f.data });
+    }
+    // Last: a copy cut short has no marker, so it is never taken for ours.
+    const marker = try markerText(gpa, options.version, &skills.anole_zig);
+    defer gpa.free(marker);
+    try dir.writeFile(io, .{ .sub_path = marker_name, .data = marker });
+    return outcome;
+}
+
+/// The marker of a copy of `files` (sorted by path) written by `version`.
+fn markerText(gpa: std.mem.Allocator, version: []const u8, files: []const skills.File) ![]u8 {
+    var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (files) |f| {
+        var len: [8]u8 = undefined;
+        std.mem.writeInt(u64, &len, f.data.len, .little);
+        // The NUL and the length keep two different trees from hashing alike.
+        sha.update(f.path);
+        sha.update(&.{0});
+        sha.update(&len);
+        sha.update(f.data);
+    }
+    return std.fmt.allocPrint(gpa, "{s}\n{s}\n", .{ version, std.fmt.bytesToHex(sha.finalResult(), .lower) });
+}
+
+fn copyState(gpa: std.mem.Allocator, io: Io, root: Io.Dir) !Copy {
+    var link: [Io.Dir.max_path_bytes]u8 = undefined;
+    // A symlinked skill (`npx skills add` makes one) is someone else's.
+    if (root.readLink(io, skill_dir, &link)) |_| return .foreign else |_| {}
+    var dir = root.openDir(io, skill_dir, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return .absent,
+        error.NotDir => return .foreign,
+        else => return err,
+    };
+    defer dir.close(io);
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var files: std.ArrayList(skills.File) = .empty;
+    var marker: ?[]const u8 = null;
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| switch (entry.kind) {
+        .directory => {},
+        .file => {
+            const data = dir.readFileAlloc(io, entry.path, arena, .limited(1 << 20)) catch |err| switch (err) {
+                error.StreamTooLong => return .foreign,
+                else => return err,
+            };
+            const path = try arena.dupe(u8, entry.path);
+            std.mem.replaceScalar(u8, path, '\\', '/');
+            if (std.mem.eql(u8, path, marker_name)) marker = data else try files.append(arena, .{ .path = path, .data = data });
+        },
+        else => return .foreign,
+    };
+    const found = marker orelse return .foreign;
+    std.mem.sort(skills.File, files.items, {}, struct {
+        fn lessThan(_: void, a: skills.File, b: skills.File) bool {
+            return std.mem.lessThan(u8, a.path, b.path);
+        }
+    }.lessThan);
+    // Unmodified: the marker's hash is that of the files beside it, whatever
+    // version it names.
+    const version = found[0 .. std.mem.findScalar(u8, found, '\n') orelse return .foreign];
+    if (!std.mem.eql(u8, found, try markerText(arena, version, files.items))) return .foreign;
+    const ours = try markerText(arena, options.version, &skills.anole_zig);
+    return if (std.mem.eql(u8, found, ours)) .current else .stale;
+}
+
+/// Adds the line about the skill to AGENTS.md (made if missing) unless it
+/// already names the skill's directory.
+fn addAgentsLine(gpa: std.mem.Allocator, io: Io, root: Io.Dir) !void {
+    const agents = root.readFileAlloc(io, "AGENTS.md", gpa, .limited(1 << 20)) catch |err| switch (err) {
+        error.FileNotFound => try gpa.dupe(u8, ""),
+        else => return err,
+    };
+    defer gpa.free(agents);
+    if (std.mem.find(u8, agents, skill_dir) != null) return;
+    const sep: []const u8 = if (agents.len == 0) "" else if (std.mem.endsWith(u8, agents, "\n")) "\n" else "\n\n";
+    const text = try std.mem.concat(gpa, u8, &.{ agents, sep, agents_line });
+    defer gpa.free(text);
+    try root.writeFile(io, .{ .sub_path = "AGENTS.md", .data = text });
+}
+
+/// Whether a symlink on the way to `path` leads out of `root` (or nowhere), so
+/// that writing `path` would write outside it.
+fn leavesDir(gpa: std.mem.Allocator, io: Io, root: Io.Dir, path: []const u8) !bool {
+    const base = try root.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    var link: [Io.Dir.max_path_bytes]u8 = undefined;
+    var parts = std.fs.path.componentIterator(path);
+    while (parts.next()) |part| {
+        _ = root.readLink(io, part.path, &link) catch continue;
+        const real = root.realPathFileAlloc(io, part.path, gpa) catch return true;
+        defer gpa.free(real);
+        if (!std.mem.startsWith(u8, real, base) or real.len == base.len or real[base.len] != std.fs.path.sep) return true;
+    }
+    return false;
+}
+
+const Scope = enum { project, user };
+const Report = struct { code: u8, message: []const u8 };
+
+const outcome_reports: std.EnumArray(Outcome, Report) = .init(.{
+    .installed = .{ .code = 0, .message = "installed the anole-zig skill in " ++ skill_dir ++ "\n" },
+    .updated = .{ .code = 0, .message = "replaced the anole-zig skill in " ++ skill_dir ++ "\n" },
+    .up_to_date = .{ .code = 0, .message = "up to date: " ++ skill_dir ++ "\n" },
+    .kept = .{ .code = 1, .message = "anole skill: " ++ skill_dir ++ " was edited or installed by hand; left as it is (--force replaces it)\n" },
+});
+
+/// `anole skill <args>`: `cwd` is the project directory, `home` $HOME.
+fn skillCommand(gpa: std.mem.Allocator, io: Io, args: []const []const u8, cwd: Io.Dir, home: ?[]const u8) !Report {
+    const usage: Report = .{ .code = exit_usage, .message = skill_help };
+    if (args.len == 0 or !std.mem.eql(u8, args[0], "install")) return usage;
+    var scope: ?Scope = null;
+    var existing: Existing = .update;
+    for (args[1..]) |a| {
+        if (std.mem.eql(u8, a, "--force")) {
+            existing = .replace;
+            continue;
+        }
+        const named = std.meta.stringToEnum(Scope, std.mem.cutPrefix(u8, a, "--") orelse return usage) orelse return usage;
+        if (scope != null and scope != named) return .{ .code = exit_usage, .message = "anole skill: --project and --user cannot be used together\n" };
+        scope = named;
+    }
+
+    switch (scope orelse .project) {
+        .user => {
+            const path = home orelse "";
+            if (path.len == 0) return .{ .code = exit_usage, .message = "anole skill: --user needs HOME to be set\n" };
+            var dir = try cwd.openDir(io, path, .{});
+            defer dir.close(io);
+            return outcome_reports.get(try writeSkill(gpa, io, dir, existing));
+        },
+        .project => {
+            if (!exists(io, cwd, "build.zig.zon") and !exists(io, cwd, "AGENTS.md")) {
+                return .{ .code = exit_usage, .message = "anole skill: no build.zig.zon or AGENTS.md here; run it in your project, or use --user\n" };
+            }
+            // Before anything is written.
+            if (try leavesDir(gpa, io, cwd, std.fs.path.dirname(skill_dir).?) or try leavesDir(gpa, io, cwd, "AGENTS.md")) {
+                return .{ .code = 1, .message = "anole skill: .claude or AGENTS.md is a symlink out of this directory; nothing was written\n" };
+            }
+            const outcome = try writeSkill(gpa, io, cwd, existing);
+            if (outcome != .kept) try addAgentsLine(gpa, io, cwd);
+            return outcome_reports.get(outcome);
+        },
+    }
 }
 
 /// `path` (relative to `cwd_abs`, or absolute) as a path relative to the
@@ -534,6 +738,12 @@ test "anole new: arguments parse with defaults, and each mistake is refused by n
     try testing.expectError(error.ConflictingDependency, parseNewArgs(&.{ "app", "--anole", "main", "--anole-path", "../anole" }));
     try testing.expectError(error.MissingDir, parseNewArgs(&.{"--force"}));
     try testing.expectError(error.UnknownOption, parseNewArgs(&.{ "app", "--bogus" }));
+    // Never taken for the directory's name.
+    try testing.expectError(error.UnknownOption, parseNewArgs(&.{"-x"}));
+    for ([_][]const u8{ "-h", "--help" }) |help| try testing.expectError(error.Help, parseNewArgs(&.{help}));
+    var at: usize = 0;
+    try testing.expectError(error.UnknownOption, parseArgs(&.{ "app", "--template=full" }, true, &at));
+    try testing.expectEqual(1, at);
     try testing.expectError(error.MissingValue, parseNewArgs(&.{ "app", "--template" }));
     try testing.expectError(error.ExtraArgument, parseNewArgs(&.{ "a", "b" }));
 }
@@ -599,4 +809,200 @@ test "skill index lists every skill file" {
         }
     }
     try testing.expectEqual(found, skills.anole_zig.len);
+}
+
+/// Runs `anole skill <args>` with `dir` as the current directory.
+fn expectSkill(dir: Io.Dir, args: []const []const u8, home: ?[]const u8, code: u8, says: []const u8) !void {
+    const report = try skillCommand(testing.allocator, testing.io, args, dir, home);
+    try testing.expectEqual(code, report.code);
+    testing.expect(std.mem.find(u8, report.message, says) != null) catch |err| {
+        std.debug.print("message: {s}", .{report.message});
+        return err;
+    };
+}
+
+fn expectFile(dir: Io.Dir, path: []const u8, data: []const u8) !void {
+    const found = try dir.readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(found);
+    try testing.expectEqualStrings(data, found);
+}
+
+/// The installed copy is this CLI's: every embedded file, the marker, no more.
+fn expectInstalled(root: Io.Dir) !void {
+    var dir = try root.openDir(testing.io, skill_dir, .{ .iterate = true });
+    defer dir.close(testing.io);
+    for (skills.anole_zig) |f| try expectFile(dir, f.path, f.data);
+    const marker = try markerText(testing.allocator, options.version, &skills.anole_zig);
+    defer testing.allocator.free(marker);
+    try testing.expect(std.mem.startsWith(u8, marker, options.version ++ "\n"));
+    try expectFile(dir, marker_name, marker);
+    var walker = try dir.walk(testing.allocator);
+    defer walker.deinit();
+    var found: usize = 0;
+    while (try walker.next(testing.io)) |entry| {
+        if (entry.kind != .directory) found += 1;
+    }
+    try testing.expectEqual(skills.anole_zig.len + 1, found);
+}
+
+test "skill install: writes the skill and its marker, then is up to date" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "build.zig.zon", .data = zig_init_zon });
+    try expectSkill(tmp.dir, &.{"install"}, null, 0, "installed");
+    try expectInstalled(tmp.dir);
+    try expectFile(tmp.dir, "AGENTS.md", agents_line);
+    for ([_][]const []const u8{ &.{"install"}, &.{ "install", "--project", "--force" } }) |args| {
+        try expectSkill(tmp.dir, args, null, 0, "up to date");
+        try expectInstalled(tmp.dir);
+        try expectFile(tmp.dir, "AGENTS.md", agents_line);
+    }
+}
+
+test "skill install: an edited or hand-installed copy is kept without --force" {
+    const io = testing.io;
+    const Case = struct { name: []const u8, marked: bool, path: []const u8 };
+    for ([_]Case{
+        .{ .name = "one file edited", .marked = true, .path = "SKILL.md" },
+        .{ .name = "a file added", .marked = true, .path = "mine.md" },
+        .{ .name = "the marker edited", .marked = true, .path = marker_name },
+        .{ .name = "no marker", .marked = false, .path = "SKILL.md" },
+    }) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "# mine\n" });
+        if (case.marked) {
+            try testing.expectEqual(.installed, try writeSkill(testing.allocator, io, tmp.dir, .update));
+        } else try tmp.dir.createDirPath(io, skill_dir);
+        var dir = try tmp.dir.openDir(io, skill_dir, .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = case.path, .data = "mine\n" });
+
+        try expectSkill(tmp.dir, &.{"install"}, null, 1, "--force");
+        try expectFile(dir, case.path, "mine\n");
+        try expectFile(tmp.dir, "AGENTS.md", "# mine\n");
+
+        try expectSkill(tmp.dir, &.{ "install", "--force" }, null, 0, "replaced");
+        try expectInstalled(tmp.dir);
+    }
+}
+
+test "skill install: an unmodified copy of another version is replaced" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "" });
+    // Another version's copy, with a file this one no longer has.
+    const old = [_]skills.File{ .{ .path = "SKILL.md", .data = "old\n" }, .{ .path = "references/gone.md", .data = "gone\n" } };
+    var dir = try tmp.dir.createDirPathOpen(io, skill_dir, .{});
+    defer dir.close(io);
+    try dir.createDirPath(io, "references");
+    for (old) |f| try dir.writeFile(io, .{ .sub_path = f.path, .data = f.data });
+    const marker = try markerText(testing.allocator, "0.0.1", &old);
+    defer testing.allocator.free(marker);
+    try dir.writeFile(io, .{ .sub_path = marker_name, .data = marker });
+
+    try expectSkill(tmp.dir, &.{"install"}, null, 0, "replaced");
+    try expectInstalled(tmp.dir);
+}
+
+test "skill install --user: writes under HOME and leaves AGENTS.md alone" {
+    const io = testing.io;
+    var home = testing.tmpDir(.{});
+    defer home.cleanup();
+    var project = testing.tmpDir(.{});
+    defer project.cleanup();
+    const home_path = try home.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(home_path);
+    try project.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "# mine\n" });
+
+    try expectSkill(project.dir, &.{ "install", "--user" }, home_path, 0, "installed");
+    try expectInstalled(home.dir);
+    try expectFile(project.dir, "AGENTS.md", "# mine\n");
+    try testing.expect(!exists(io, project.dir, skill_dir));
+    try testing.expect(!exists(io, home.dir, "AGENTS.md"));
+}
+
+test "skill install: usage errors write nothing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const Case = struct { args: []const []const u8, says: []const u8 };
+    for ([_]Case{
+        .{ .args = &.{ "install", "--project", "--user" }, .says = "cannot be used together" },
+        .{ .args = &.{ "install", "--user", "--project" }, .says = "cannot be used together" },
+        .{ .args = &.{ "install", "--bogus" }, .says = "anole skill install" },
+        .{ .args = &.{ "install", "dir" }, .says = "anole skill install" },
+        .{ .args = &.{"remove"}, .says = "anole skill install" },
+        .{ .args = &.{ "install", "--user" }, .says = "HOME" },
+        .{ .args = &.{"install"}, .says = "no build.zig.zon or AGENTS.md" },
+    }) |case| try expectSkill(tmp.dir, case.args, null, exit_usage, case.says);
+    try testing.expect(!exists(testing.io, tmp.dir, ".claude"));
+}
+
+test "skill install: nothing is written through a symlink that leaves the project" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // making a symlink needs a privilege there
+    const io = testing.io;
+    const Case = struct { link: []const u8, target: []const u8, code: u8 };
+    for ([_]Case{
+        .{ .link = ".claude", .target = "../outside", .code = 1 },
+        .{ .link = "AGENTS.md", .target = "../outside/AGENTS.md", .code = 1 },
+        .{ .link = ".claude", .target = "inside", .code = 0 },
+        // The skill itself: kept, and with --force the link goes, not its target.
+        .{ .link = skill_dir, .target = "../../../outside", .code = 1 },
+    }) |case| {
+        errdefer std.debug.print("case: {s} -> {s}\n", .{ case.link, case.target });
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io, "outside");
+        var project = try tmp.dir.createDirPathOpen(io, "project", .{});
+        defer project.close(io);
+        try project.createDirPath(io, "inside");
+        try project.writeFile(io, .{ .sub_path = "build.zig.zon", .data = zig_init_zon });
+        if (std.fs.path.dirname(case.link)) |parent| try project.createDirPath(io, parent);
+        try project.symLink(io, case.target, case.link, .{});
+
+        try expectSkill(project, &.{"install"}, null, case.code, "");
+        var outside = try tmp.dir.openDir(io, "outside", .{ .iterate = true });
+        defer outside.close(io);
+        var it = outside.iterate();
+        try testing.expectEqual(null, try it.next(io));
+        if (std.mem.eql(u8, case.link, skill_dir)) {
+            try expectSkill(project, &.{ "install", "--force" }, null, 0, "replaced");
+            try expectInstalled(project);
+            var again = outside.iterate();
+            try testing.expectEqual(null, try again.next(io));
+        }
+    }
+}
+
+test "the AGENTS.md line is added once, to the file as it was" {
+    const io = testing.io;
+    const Case = struct { before: ?[]const u8, after: []const u8 };
+    for ([_]Case{
+        .{ .before = null, .after = agents_line },
+        .{ .before = "", .after = agents_line },
+        .{ .before = "# mine\n", .after = "# mine\n\n" ++ agents_line },
+        .{ .before = "# mine", .after = "# mine\n\n" ++ agents_line },
+        .{ .before = "see " ++ skill_dir ++ "\n", .after = "see " ++ skill_dir ++ "\n" },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        if (case.before) |data| try tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = data });
+        try addAgentsLine(testing.allocator, io, tmp.dir);
+        try addAgentsLine(testing.allocator, io, tmp.dir);
+        try expectFile(tmp.dir, "AGENTS.md", case.after);
+    }
+}
+
+test "new and init write the skill with its marker and keep one that is there" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try testing.expectEqual(.installed, try writeSkill(testing.allocator, testing.io, tmp.dir, .keep));
+    try expectInstalled(tmp.dir);
+    var dir = try tmp.dir.openDir(testing.io, skill_dir, .{});
+    defer dir.close(testing.io);
+    try dir.writeFile(testing.io, .{ .sub_path = "SKILL.md", .data = "mine\n" });
+    try testing.expectEqual(.kept, try writeSkill(testing.allocator, testing.io, tmp.dir, .keep));
+    try expectFile(dir, "SKILL.md", "mine\n");
 }

@@ -352,6 +352,26 @@ called `regenerate`, cannot bring the old session back. A store without
 `update` or `touch` gets `load` followed by `save`, which leaves a short
 window for that.
 
+### A route that needs a login
+
+The session middleware only loads the session; refusing a visitor who has not
+signed in is a middleware of your own, after it. Without the session middleware
+on a route, `req.session` is empty and what a handler sets there is not saved.
+
+```zig
+fn requireLogin(req: *anole.Request, _: *anole.Response, next: anole.Next) !void {
+    if (req.session.get("user") == null) return error.Unauthorized;
+    return next.call();
+}
+
+const sessions = app.middleware(try anole.session.Middleware.init(.{ .key = key }));
+const web = app.group("", .{sessions});
+web.post("/login", login);
+web.with(.{requireLogin}).get("/me", me);
+```
+
+`login` checks the password, then renews the session as below.
+
 ### A new session at sign-in
 
 Call `anole.session.regenerate(req)` when someone signs in, or when their

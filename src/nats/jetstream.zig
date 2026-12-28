@@ -173,13 +173,12 @@ pub const JetStream = struct {
     /// start: `fn (*JsMsg) !void` or `fn (*App, *JsMsg) !void`.
     pub fn consume(self: JetStream, server: anytype, stream: []const u8, consumer: []const u8, opts: ConsumeOptions, comptime handler: anytype) !void {
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
-        const with_state = Info.params.len == 2;
+        const with_state = Info.param_types.len == 2;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, m: *JsMsg) anyerror!void {
                 if (with_state) {
-                    const P = Info.params[0].type.?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), m);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), m);
                 }
                 return handler(m);
             }
