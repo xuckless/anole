@@ -219,12 +219,14 @@ zlib.zig (std.Io wrapper over the zlib API; its src/root.zig only)
 
 translate-c (build-time C header translator; not linked)
   Licence:  MIT (Expat). Copyright (c) Zig contributors
-  Source:   https://codeberg.org/ziglang/translate-c
+  Source:   https://codeberg.org/ziglang/translate-c, fetched from
+            https://github.com/xuckless/translate-c
   Pinned:   branch zig-0.17.x, commit cfac21f3199b2b02ce3fd7db652aa456421fe4ab
 
 Aro (C front end used by translate-c at build time; not linked)
   Licence:  MIT. Copyright (c) 2021 Veikka Tuominen
-  Source:   https://codeberg.org/ziglang/arocc (fetched by translate-c)
+  Source:   https://codeberg.org/ziglang/arocc, fetched by translate-c
+            from https://github.com/xuckless/arocc
 
 MongoDB specifications, source/bson-corpus, connection-string,
 uri-options, auth and server-discovery-and-monitoring tests (test data;

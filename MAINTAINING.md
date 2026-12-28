@@ -21,7 +21,7 @@ that happens promptly.
 | websocket-zig, zig-jwt, zig-sqlite | build.zig.zon | commits of the xuckless forks, branch `anole` |
 | pg.zig | build.zig.zon | commit of the xuckless/pg.zig fork, branch `anole` (git URL) |
 | SQLite 3.55.0 | build.zig.zon | sqlite.org amalgamation zip, compiled by `build/sqlite.zig` |
-| translate-c | build.zig.zon | commit on its `zig-0.17.x` branch |
+| translate-c | build.zig.zon | commit of the xuckless/translate-c mirror, branch `anole`: upstream's `zig-0.17.x` with arocc fetched from the xuckless/arocc mirror. zig-sqlite pins the same commit |
 
 `tools/advisories.py` holds a second copy of the C libraries' versions, so it
 can check them against the upstreams' advisories. Moving a pin without

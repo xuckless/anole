@@ -76,8 +76,8 @@
         },
         // C bindings generator, branch zig-0.17.x (v2.0.2), pinned by commit.
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
-            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+            .url = "git+https://github.com/xuckless/translate-c#3ccadb7a97f4952a1cb5e9a60cee671d8718770f",
+            .hash = "translate_c-2.0.2-Q_BUWuBNBwDvbfaIz_T6eyzJ2cemVcE81YEh1kijuy6A",
             .lazy = true,
         },
         // -Dtls=boringssl: google/boringssl at ed9209cf, the commit ngtcp2 1.26.0
@@ -219,8 +219,8 @@
         // the translate-c package, SQLite taken from the caller (Anole's
         // amalgamation and options header) with no SQLite fetched of its own.
         .zig_sqlite = .{
-            .url = "git+https://github.com/xuckless/zig-sqlite#80742c3ce2b1917b44248371e02633cc942a1867",
-            .hash = "sqlite-3.54.1-F2R_a_YmBADq3G8bA-jCBgWFcQEaVlxVql4mEN2SbliG",
+            .url = "git+https://github.com/xuckless/zig-sqlite#a6d34c0252dad5849365238022c0023073521b89",
+            .hash = "sqlite-3.54.1-F2R_a-YmBAA4ebVokYtptKZWKNvdMGvds9UfW9SUPEw7",
             .lazy = true,
         },
         // -Dkafka: lz4 1.11.1 (BSD-2, Kafka's most used batch codec), built
