@@ -279,7 +279,7 @@ pub const ResponseCache = struct {
         // second `private` or a second Vary must not be ignored.
         var cc: std.ArrayList(u8) = .empty;
         var vary_list: std.ArrayList(u8) = .empty;
-        for (res.headers.keys, res.headers.values) |name, value| {
+        for (res.headers.keys[0..res.headers.len], res.headers.values[0..res.headers.len]) |name, value| {
             if (std.ascii.eqlIgnoreCase(name, "Cache-Control")) {
                 if (cc.items.len > 0) try cc.append(req.arena, ',');
                 try cc.appendSlice(req.arena, value);
