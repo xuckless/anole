@@ -161,10 +161,12 @@ pub const Deflate = struct {
         self.deflated.clearRetainingCapacity();
         const z = &self.deflater;
         z.next_in = @constCast(data.ptr);
-        z.avail_in = @intCast(data.len);
+        // zlib counts in 32 bits.
+        z.avail_in = std.math.cast(c_uint, data.len) orelse return error.MessageTooLarge;
         while (true) {
             try self.deflated.ensureUnusedCapacity(allocator, @max(64, data.len / 2 + 16));
-            const room = self.deflated.unusedCapacitySlice();
+            const spare = self.deflated.unusedCapacitySlice();
+            const room = spare[0..@min(spare.len, std.math.maxInt(c_uint))];
             z.next_out = room.ptr;
             z.avail_out = @intCast(room.len);
             const rc = c.deflate(z, c.Z_SYNC_FLUSH);
@@ -201,11 +203,12 @@ pub const Deflate = struct {
         const z = &self.inflater;
         for ([_][]const u8{ data, &tail }, 0..) |input, part| {
             z.next_in = @constCast(input.ptr);
-            z.avail_in = @intCast(input.len);
+            z.avail_in = std.math.cast(c_uint, input.len) orelse return error.MessageTooLarge;
             while (true) {
                 if (self.inflated.items.len > max) return error.MessageTooLarge;
-                try self.inflated.ensureUnusedCapacity(allocator, @min(@max(1024, data.len * 4), max - self.inflated.items.len + 1));
-                const room = self.inflated.unusedCapacitySlice();
+                try self.inflated.ensureUnusedCapacity(allocator, @min(@max(1024, data.len *| 4), (max - self.inflated.items.len) +| 1));
+                const spare = self.inflated.unusedCapacitySlice();
+                const room = spare[0..@min(spare.len, std.math.maxInt(c_uint))];
                 z.next_out = room.ptr;
                 z.avail_out = @intCast(room.len);
                 const rc = c.inflate(z, c.Z_SYNC_FLUSH);
