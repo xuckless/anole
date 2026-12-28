@@ -232,6 +232,7 @@ const BreakersStress = struct {
                 _ = t.failures.fetchAdd(1, .monotonic);
                 return;
             };
+            defer b.release();
             if (!std.mem.eql(u8, b.name(), key)) _ = t.failures.fetchAdd(1, .monotonic);
         }
     }

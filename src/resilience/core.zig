@@ -236,7 +236,9 @@ pub const Breaker = struct {
     _open_for: std.atomic.Value(i64),
     _probes: std.atomic.Value(u32) = .init(0),
     _probe_ok: std.atomic.Value(u32) = .init(0),
-    _inflight: std.atomic.Value(u32) = .init(0),
+    /// Permits out, plus callers of `Breakers.get` yet to `release`: not
+    /// evicted while any.
+    _holds: std.atomic.Value(u32) = .init(0),
     _rng: std.atomic.Value(u64),
 
     /// `name` labels logs and metrics ("api.example.com:443", "orders-db");
@@ -299,6 +301,12 @@ pub const Breaker = struct {
         }
     }
 
+    /// Lets go of a breaker `Breakers.get` returned, once per `get`; it
+    /// must not be used after. Not for one made with `init`.
+    pub fn release(b: *Breaker) void {
+        _ = b._holds.fetchSub(1, .release);
+    }
+
     /// Null: open, reject the call. `now` is the awake clock in ns, passed
     /// in so tests are deterministic.
     pub fn allow(b: *Breaker, now: i96) ?Permit {
@@ -317,13 +325,13 @@ pub const Breaker = struct {
         }
         switch (st) {
             .closed => {
-                _ = b._inflight.fetchAdd(1, .monotonic);
+                _ = b._holds.fetchAdd(1, .monotonic);
                 return .{ .probe = false };
             },
             .half_open => {
                 const before = b._probes.fetchAdd(1, .acq_rel);
                 if (before < b.options.half_open_calls) {
-                    _ = b._inflight.fetchAdd(1, .monotonic);
+                    _ = b._holds.fetchAdd(1, .monotonic);
                     return .{ .probe = true };
                 }
                 _ = b._probes.fetchSub(1, .acq_rel);
@@ -338,7 +346,7 @@ pub const Breaker = struct {
     }
 
     pub fn record(b: *Breaker, permit: Permit, outcome: Outcome, now: i96) void {
-        defer _ = b._inflight.fetchSub(1, .monotonic);
+        defer _ = b._holds.fetchSub(1, .release);
         const now_ns: i64 = @intCast(@min(@max(now, 0), std.math.maxInt(i64)));
         if (permit.probe) {
             switch (outcome) {
@@ -518,9 +526,10 @@ pub const Breakers = struct {
     }
 
     /// Sharded (16 shards, a `std.Io.Mutex` each, held only for the map
-    /// lookup). The pointer lives until `deinit` or the entry's eviction,
-    /// which never happens while a permit of it is outstanding. A breaker
-    /// made here is reported to the metrics after the shard's lock is let
+    /// lookup). Give the breaker back with `Breaker.release` when done
+    /// with it: until then, and while a permit of it is outstanding, it is
+    /// not evicted (one never released stays until `deinit`, past
+    /// `max_entries` if need be). A breaker made here is reported to the metrics after the shard's lock is let
     /// go (`settle`).
     pub fn get(self: *Breakers, io: std.Io, key: []const u8) error{OutOfMemory}!*Breaker {
         const s = &self.shard[std.hash.Wyhash.hash(0, key) % shards];
@@ -531,6 +540,7 @@ pub const Breakers = struct {
             const stamp = self.tick.fetchAdd(1, .monotonic);
             if (s.map.get(key)) |e| {
                 e.last_used = stamp;
+                _ = e.breaker._holds.fetchAdd(1, .monotonic);
                 return &e.breaker;
             }
             if (s.map.count() >= @max(1, self.max_entries / shards)) self.evict(s);
@@ -541,6 +551,7 @@ pub const Breakers = struct {
             entry.* = .{ .breaker = .init(self.options, self.kind, key), .last_used = stamp };
             try s.map.put(self.gpa, owned, entry);
             entry.breaker.metrics = self.metrics;
+            _ = entry.breaker._holds.fetchAdd(1, .monotonic);
             // Noted by the caller's key: nothing of the entry is read after
             // the unlock but under the lock again.
             noted[0].state = entry.breaker.state();
@@ -602,7 +613,7 @@ pub const Breakers = struct {
         var it = s.map.iterator();
         while (it.next()) |e| {
             const b = &e.value_ptr.*.breaker;
-            if (b.state() != .closed or b._inflight.load(.monotonic) != 0) continue;
+            if (b.state() != .closed or b._holds.load(.acquire) != 0) continue;
             if (oldest == null or e.value_ptr.*.last_used < oldest.?.last_used) {
                 oldest = e.value_ptr.*;
                 oldest_key = e.key_ptr.*;
@@ -899,28 +910,49 @@ test "breaker: neutral outcomes change nothing; a non-probe call recorded while 
     try testing.expectEqual(Breaker.State.open, c.state());
 }
 
-test "breakers: same key gives the same breaker; past max_entries the least recently used closed one is evicted, an open one never" {
+test "breakers: same key gives the same breaker; past max_entries the least recently used closed one nobody holds is evicted, an open one never" {
     var bs: Breakers = .init(testing.allocator, .{}, .http, 16);
     defer bs.deinit();
     const io = testing.io;
+    // Many more keys than max_entries: every shard overflows.
+    const flood = struct {
+        fn go(all: *Breakers) !void {
+            for (0..200) |i| {
+                var buf: [32]u8 = undefined;
+                const h = try all.get(testing.io, std.fmt.bufPrint(&buf, "https://h{d}:443", .{i}) catch unreachable);
+                h.release();
+            }
+        }
+    }.go;
+    // a and held: four failures, one short of opening. b: open.
     const a = try bs.get(io, "https://a:443");
-    try testing.expect(a == try bs.get(io, "https://a:443"));
-    // a: four failures, one short of opening. b: open.
+    const again = try bs.get(io, "https://a:443");
+    try testing.expect(a == again);
     for (0..4) |_| a.record(a.allow(0).?, .failure, 0);
+    again.release();
+    a.release();
+    const held = try bs.get(io, "https://held:443");
+    defer held.release();
+    for (0..4) |_| held.record(held.allow(0).?, .failure, 0);
     const b = try bs.get(io, "https://b:443");
     for (0..5) |_| b.record(b.allow(0).?, .failure, 0);
     try testing.expectEqual(Breaker.State.open, b.state());
-    // Many more keys than max_entries: every shard overflows.
-    for (0..200) |i| {
-        var buf: [32]u8 = undefined;
-        _ = try bs.get(io, std.fmt.bufPrint(&buf, "https://h{d}:443", .{i}) catch unreachable);
-    }
+    b.release();
+    try flood(&bs);
     // a was evicted: its breaker is a fresh one, which one failure leaves closed.
     const a2 = try bs.get(io, "https://a:443");
+    defer a2.release();
     a2.record(a2.allow(0).?, .failure, 0);
     try testing.expectEqual(Breaker.State.closed, a2.state());
+    // held was kept, though no permit of it was out: its fifth failure opens it.
+    const held2 = try bs.get(io, "https://held:443");
+    defer held2.release();
+    held2.record(held2.allow(0).?, .failure, 0);
+    try testing.expectEqual(Breaker.State.open, held2.state());
     // b was kept, still open.
-    try testing.expect((try bs.get(io, "https://b:443")).allow(0) == null);
+    const b2 = try bs.get(io, "https://b:443");
+    defer b2.release();
+    try testing.expect(b2.allow(0) == null);
 }
 
 const CountJudge = struct {
