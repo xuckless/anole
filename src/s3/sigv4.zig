@@ -177,13 +177,19 @@ pub const Signer = struct {
         try w.writeAll("\n");
         // Duplicate names (sorted adjacent) combine into one canonical
         // line, values comma-joined, and appear once in SignedHeaders.
+        var signed_buf: [1024]u8 = undefined;
+        var sw: std.Io.Writer = .fixed(&signed_buf);
         var prev_name: ?[]const u8 = null;
         for (order[0..n]) |i| {
             const dup = prev_name != null and std.ascii.eqlIgnoreCase(prev_name.?, list[i][0]);
             if (dup) {
                 try w.writeAll(",");
             } else {
-                if (prev_name != null) try w.writeAll("\n");
+                if (prev_name != null) {
+                    try w.writeAll("\n");
+                    sw.writeByte(';') catch return error.NoSpace;
+                }
+                for (list[i][0]) |ch| sw.writeByte(std.ascii.toLower(ch)) catch return error.NoSpace;
                 try w.writeLower(list[i][0]);
                 try w.writeAll(":");
             }
@@ -192,15 +198,7 @@ pub const Signer = struct {
         }
         try w.writeAll("\n");
         try w.writeAll("\n");
-        prev_name = null;
-        for (order[0..n]) |i| {
-            const dup = prev_name != null and std.ascii.eqlIgnoreCase(prev_name.?, list[i][0]);
-            if (!dup) {
-                if (prev_name != null) try w.writeAll(";");
-                try w.writeLower(list[i][0]);
-            }
-            prev_name = list[i][0];
-        }
+        try w.writeAll(sw.buffered());
         try w.writeAll("\n");
         try w.writeAll(payload);
         var canonical: [32]u8 = undefined;
@@ -214,12 +212,7 @@ pub const Signer = struct {
         // Authorization: Credential, SignedHeaders and Signature.
         var auth: [1024]u8 = undefined;
         var aw: std.Io.Writer = .fixed(&auth);
-        aw.print("{s} Credential={s}/{s}/{s}/{s}/aws4_request, SignedHeaders=", .{ algorithm, keys.access_key_id, stamp.date(), s.region, s.service }) catch return error.NoSpace;
-        for (order[0..n], 0..) |i, k| {
-            if (k > 0) aw.writeByte(';') catch return error.NoSpace;
-            for (list[i][0]) |ch| aw.writeByte(std.ascii.toLower(ch)) catch return error.NoSpace;
-        }
-        aw.print(", Signature={x}", .{&sig}) catch return error.NoSpace;
+        aw.print("{s} Credential={s}/{s}/{s}/{s}/aws4_request, SignedHeaders={s}, Signature={x}", .{ algorithm, keys.access_key_id, stamp.date(), s.region, s.service, sw.buffered(), &sig }) catch return error.NoSpace;
         try headers.addCopy("Authorization", aw.buffered());
     }
 
@@ -609,6 +602,15 @@ test "sigv4: header values are trimmed and inner blanks collapsed; user-agent is
     try s.sign(example_keys, example_time, req, &b);
     try testing.expectEqualStrings(authSignature(&a), authSignature(&b));
     try testing.expect(std.mem.indexOf(u8, a.get("Authorization").?, "user-agent") == null);
+}
+
+test "sigv4: a header given twice is named once in SignedHeaders" {
+    var s: Signer = .init("us-east-1");
+    var h: HeaderList = .{};
+    try h.add("x-amz-meta-note", "one");
+    try h.add("X-Amz-Meta-Note", "two");
+    try s.sign(example_keys, example_time, .{ .method = "PUT", .host = "h", .canonical_uri = "/k", .payload_hash = .unsigned }, &h);
+    try testing.expect(std.mem.indexOf(u8, h.get("Authorization").?, "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-meta-note,") != null);
 }
 
 test "sigv4: a signer reused across a UTC day boundary signs with the new day's key" {
