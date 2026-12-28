@@ -370,13 +370,7 @@ web.post("/login", login);
 web.with(.{requireLogin}).get("/me", me);
 ```
 
-Once `login` has checked the password, it renews the session ID, so that one
-planted before the login is worth nothing, and then signs in:
-
-```zig
-try anole.session.regenerate(req);
-try req.session.set("user", user_id);
-```
+`login` checks the password, then renews the session as below.
 
 ### A new session at sign-in
 
