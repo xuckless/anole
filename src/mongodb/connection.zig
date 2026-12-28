@@ -314,10 +314,8 @@ pub const Connection = struct {
             },
             .plain => return self.plain(arena, c),
             .x509 => {
-                if (x509_speculative and speculative != null) {
-                    if (!sdam.okOf(speculative.?)) return authError(self, speculative.?);
-                    return;
-                }
+                // The hello's answer is the login: it has no `ok` of its own.
+                if (x509_speculative and speculative != null) return;
                 return self.x509(c);
             },
             else => return error.UnsupportedAuthMechanism,
