@@ -15,6 +15,12 @@ breaking changes are listed anyway.
 
 - HTTP/3 runs on ngtcp2 1.26.0 and nghttp3 1.19.0, with fixes to probe retransmission, path validation and closing a connection early in the handshake.
 - Also updated: libdeflate 1.27, hiredis 1.5.1, upb from protobuf 37.0.
+- **`http.Params` is a list in the order the names came** (dusty #316): `params.map` is `params.entries`, with `params.put`; `get`, `getInt`, `getFloat`, `count` and `iterator` are as before.
+- **`resilience.Breakers.get` holds the breaker until `breaker.release()`**: a breaker could be evicted and freed before the caller's first `allow`. Code that never releases still works, but those breakers are never evicted.
+- **HTTP/2 and HTTP/3 refuse an authority that is not `host[:port]`**, whether it comes as `:authority` or `Host`, as HTTP/1.1 does since 0.7.1.
+- **Present but malformed JWT dates and key IDs are refused** instead of skipping their check; an empty `sub` counts as missing. Fractional dates are floored.
+- **Registering a metric name again with another kind, labels or buckets panics at setup** instead of mixing the series.
+- `translate-c` and `arocc`, which generate the C bindings at build time, come from mirrors on GitHub: a build no longer needs codeberg.org.
 - With the new BoringSSL, a TLS server picks the key-exchange group by its own preference order instead of the client's.
 
 ### Fixed
@@ -25,6 +31,23 @@ breaking changes are listed anyway.
 - **HTTP/2: DATA frames that hold only padding count toward the empty-frame budget**, as nghttp2 1.71 counts them.
 - **HTTP/2 with `stream_window` under 65535: a body sent before the peer saw our SETTINGS can end with an empty DATA frame**; that frame used to close the connection with FLOW_CONTROL_ERROR.
 - **The HTTP/2 client no longer charges responses that cross its own RST_STREAM to the peer's glitch budget**: cancelling calls faster than about 330/s for long enough ended the connection.
+- **A handler that streams a bad request body answers 400 or 413** (dusty #283, #314): returning the reader's `ReadFailed` used to drop the connection with no answer.
+- **Form errors are the client's** (dusty #346): `formData` and `multiFormData` on another content type are a 415 and a form that does not parse a 400, not a 500. A multipart `boundary` may be in any parameter position.
+- **`error.NotFound` after a response has started aborts it** (dusty #345) instead of ending it as if it were complete.
+- **A request body streams into a writer with no buffer** (dusty #341), such as `res.stream(&.{})`: it failed an assertion.
+- **Several `Cookie` headers over HTTP/1.1 are all read**, joined as over HTTP/2 and HTTP/3.
+- **HTTP client:** a second `ClientResponse.reader()` is `error.BodyReaderTaken`, not an assertion, and an upload that fails to finish no longer returns its connection to the pool.
+- **Circuit breaker:** two failed probes are one step of backoff, and a lost race admits no extra probe.
+- **WebSocket:** a frame length in a longer form than it needs is refused with 1002 (RFC 6455 5.2).
+- **gRPC and Connect:** a response whose end or status cannot be written is reset instead of looking complete.
+- **Response cache:** every `Cache-Control` and `Vary` header of a response counts, not only the first.
+- **Webhooks:** publishing an event again after a failed first attempt delivers it; a handler that overran its claim no longer releases the next one's; a delivery no longer turns a disabled endpoint back on.
+- **Jobs and cron:** a drain passes cancellation on, `.once` finds the true latest missed tick, and weekday ranges that wrap or name day 7 (`sat-sun`, `1-7/2`) cover the right days.
+- **SSE:** `join` with `last` replays only the topic joined, the newest events that fit; more than 64 heartbeats due at once are all sent.
+- **Configuration:** a missing environment is an error message, not a panic; a number too large for its float field is refused; `0x50` in a variable is an error, not 80; `KEY= #comment` is empty.
+- **Connectors:** malformed MongoDB and Kafka messages are errors, not panics; a malformed port is no longer replaced by the default one; Redis login errors are not retried; S3 signs a header given twice and long queries correctly; SMTP LOGIN follows the server's prompts.
+- **OpenAPI:** operation IDs are unique, and each security scheme lists the roles its own middleware asks for.
+- **Logging:** secrets whose name ends in a digit (`password1`) are redacted, and text cut to length stays valid UTF-8.
 
 ## 0.7.1 (2026-12-28)
 
