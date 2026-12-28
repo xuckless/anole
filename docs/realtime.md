@@ -35,7 +35,9 @@ new EventSource("/orders/live").onmessage = (e) => render(JSON.parse(e.data));
   topics after authentication); return right after it.
 - `topics.publish(topic, .{ .data = ..., .event = "name" })` queues the event
   for every subscriber and returns the number reached. It never waits for a
-  subscriber. `publishJson` encodes a value.
+  subscriber. `topics.publishJson(topic, "name", value)` sends `value` as JSON;
+  the event name may be null. The field type in your state is
+  `*anole.sse.Topics`.
 - An idle subscriber holds no task over HTTP/1.1, HTTP/2 and HTTP/3 (its
   stream is parked); a task exists only while it has events to write, and writes up to
   64 of them in one write. A middleware that is not detach-safe, or the
