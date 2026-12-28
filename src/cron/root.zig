@@ -362,12 +362,9 @@ fn parseDow(text: []const u8, base: usize, d: *Diagnostic, s: *Fields) error{Bad
                 // only (dowValue would fold it to 0 before the loop can walk).
                 const b_raw = dowRaw(item[dash + 1 ..]) orelse return fail(d, field, base, "bad weekday");
                 // A range may wrap past Saturday ("sat-sun", "5-7").
+                const end = if (b_raw < a) b_raw + 7 else b_raw;
                 var v: u32 = a;
-                while (true) : (v += 1) {
-                    s.dow |= @as(u8, 1) << @intCast(v % 7);
-                    if (v == b_raw) break;
-                    if (v > 7) break; // unreachable for a<=6, b_raw<=7; bounds the walk
-                }
+                while (v <= end) : (v += 1) s.dow |= @as(u8, 1) << @intCast(v % 7);
                 continue;
             }
         }
@@ -448,6 +445,22 @@ test "cron: next in UTC and Vixie day semantics" {
     // Only dow restricted.
     const mon = try Schedule.parse("0 0 * * MON", null);
     try std.testing.expectEqual(at(2026, 1, 5, 0, 0).us, mon.next(at(2026, 1, 1, 0, 0), &z).?.us);
+}
+
+test "cron: day-of-week ranges and steps cover exactly their days" {
+    // Bit 0 is Sunday; 7 is Sunday too.
+    const rows = [_]struct { []const u8, u8 }{
+        .{ "sat-sun", 0b100_0001 },
+        .{ "fri-tue", 0b110_0111 },
+        .{ "5-1", 0b110_0011 },
+        .{ "0-7", 0b111_1111 },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var text: [32]u8 = undefined;
+        const s = try Schedule.parse(try std.fmt.bufPrint(&text, "0 0 * * {s}", .{row[0]}), null);
+        try std.testing.expectEqual(row[1], s.cron.dow);
+    }
 }
 
 test "cron: L, 5L and #" {
