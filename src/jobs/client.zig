@@ -782,8 +782,8 @@ pub const Client = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 const args = try job.bind(Args);
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job, args);
+                    // Typed as the server's state, so a handler that asks for another type does not compile.
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job, args);
                 }
                 return handler(job, args);
             }
@@ -800,8 +800,7 @@ pub const Client = struct {
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job);
                 }
                 return handler(job);
             }
@@ -1981,4 +1980,33 @@ test "jobs: settle plan and label" {
         }
     };
     try HeldStub.run(T.check);
+}
+
+test "jobs: handle gives the handler the server's state" {
+    const Ping = struct {
+        n: u32 = 0,
+        pub const job: Kind = .{ .name = "ping" };
+    };
+    const State = struct { seen: u32 = 0 };
+    const T = struct {
+        fn ping(state: *State, _: *Job, args: Ping) !void {
+            state.seen = args.n;
+        }
+        fn raw(_: *State, _: *Job) !void {}
+    };
+
+    var state: State = .{};
+    var app = try anole.Server(State).init(std.testing.allocator, .{ .executors = .exact(1) }, &state);
+    defer app.deinit();
+    const jobs = try app.jobs(.{ .store = .memory, .run = .manual });
+    try jobs.handle(&app, Ping, .{}, T.ping);
+    try jobs.handleRaw(&app, .{ .name = "raw" }, .{}, T.raw);
+    var t = try anole.testing.client(&app);
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: anole.db.Ctx = .{ .io = app.io(), .arena = arena.allocator() };
+    _ = try jobs.enqueue(&c, Ping{ .n = 7 }, .{});
+    _ = try jobs.step(&c);
+    try std.testing.expectEqual(7, state.seen);
 }
