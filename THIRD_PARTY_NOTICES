@@ -47,23 +47,22 @@ sfparse (Structured Field Values parser, shipped inside nghttp3)
 BoringSSL (TLS and cryptography)
   Licence:  Apache License 2.0 (see LICENSE in the BoringSSL tree)
   Source:   https://boringssl.googlesource.com/boringssl
-            (GitHub mirror archive of commit 22a0079b189c391b95689813a41982ce11876f0a)
+            (GitHub mirror archive of commit ed9209cff8b5a2fbc6c10050f29b3355048bda85)
   Includes: third_party/fiat (fiat-crypto, Apache-2.0,
             Copyright 2015-2020 the fiat-crypto authors), compiled in
   Linked:   -Dtls=boringssl
 
-ngtcp2 1.25.0 (QUIC), including its BoringSSL crypto helper
+ngtcp2 1.26.0 (QUIC), including its BoringSSL crypto helper
   Licence:  MIT. Copyright (c) 2016 ngtcp2 contributors
   Source:   https://github.com/ngtcp2/ngtcp2, used through Anole's fork
-            https://github.com/xuckless/ngtcp2 (branch anole: tag v1.25.0,
-            its generated version.h, and Anole's patches keeping a server's
-            fallback connection ID across a migration after a NAT rebinding,
+            https://github.com/xuckless/ngtcp2 (branch anole: tag v1.26.0,
+            its generated version.h, and Anole's patches
             retransmitting two Initial packets on a server PTO, and giving
             both PATH_CHALLENGE probes of a validation round the same data,
             following a client whose address changes during the
             handshake, and writing a new path's PATH_CHALLENGE before an
             ACK while pacing holds data back)
-  Pinned:   commit b70d6d98d90be1af793af704bdf66b97df8dd7f1 of the fork
+  Pinned:   commit f1a84f085023df3264826b10d7a73d306d15b048 of the fork
   Includes: lib/ngtcp2_pcg.c (PCG random number generator,
             Copyright 2014-2019 Melissa O'Neill and the PCG Project
             contributors, Apache-2.0 OR MIT, used under MIT), compiled in
@@ -74,14 +73,14 @@ ngtcp2 1.25.0 (QUIC), including its BoringSSL crypto helper
             (same licence and copyright)
   Linked:   -Dhttp3=true
 
-nghttp3 1.18.0 (HTTP/3 and QPACK)
+nghttp3 1.19.0 (HTTP/3 and QPACK)
   Licence:  MIT. Copyright (c) 2019 nghttp3 contributors
   Source:   https://github.com/ngtcp2/nghttp3, used through Anole's fork
-            https://github.com/xuckless/nghttp3 (branch anole: tag v1.18.0,
+            https://github.com/xuckless/nghttp3 (branch anole: tag v1.19.0,
             the release's generated version.h and bundled sfparse, and
             Anole's nghttp3_conn_add_extra_setting, for WebTransport's
             SETTINGS)
-  Pinned:   commit de4bcb905eca28cdfe0e6ef4280b355e1c29660d of the fork
+  Pinned:   commit dd0d1ce0f789b976376c4d1d0640009a4a54d602 of the fork
   Linked:   -Dhttp3=true
 
 zlib-ng 2.3.3 (gzip/deflate, zlib-compat mode)
@@ -89,28 +88,28 @@ zlib-ng 2.3.3 (gzip/deflate, zlib-compat mode)
   Source:   https://github.com/zlib-ng/zlib-ng (tag archive 2.3.3)
   Linked:   -Dcompression=true
 
-zstd 1.5.7 (Zstandard)
+zstd 1.6.0 (Zstandard)
   Licence:  BSD-3-Clause, text in part F (zstd is BSD-3-Clause OR GPL-2.0;
             used under BSD-3-Clause). Copyright (c) Meta Platforms, Inc. and
             affiliates.
-  Source:   https://github.com/facebook/zstd (tag archive v1.5.7)
+  Source:   https://github.com/facebook/zstd (tag archive v1.6.0)
   Linked:   -Dcompression=true
 
-lz4 1.10.0 (LZ4 compression)
+lz4 1.11.1 (LZ4 compression)
   Licence:  BSD-2-Clause, text in part G (the library under lib/; lz4 is
             GPL-2.0 for its programs, which Anole does not build).
             Copyright (c) 2011-2020, Yann Collet
-  Source:   https://github.com/lz4/lz4 (tag archive v1.10.0)
+  Source:   https://github.com/lz4/lz4 (tag archive v1.11.1)
   Linked:   -Dkafka=true (the Kafka client reads and writes lz4 batches)
 
-Brotli 1.2.0 (Brotli compression)
+Brotli 1.2.1 (Brotli compression)
   Licence:  MIT. Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
-  Source:   https://github.com/google/brotli (tag archive v1.2.0)
+  Source:   https://github.com/google/brotli (tag archive v1.2.1)
   Linked:   -Dbrotli=true (the encoder; the decoder only in Anole's tests)
 
-libdeflate 1.26 (gzip compression of buffered responses)
+libdeflate 1.27 (gzip compression of buffered responses)
   Licence:  MIT. Copyright 2016 Eric Biggers, Copyright 2024 Google LLC
-  Source:   https://github.com/ebiggers/libdeflate (tag archive v1.26)
+  Source:   https://github.com/ebiggers/libdeflate (tag archive v1.27)
   Linked:   -Dlibdeflate=true (the compressor, gzip wrapper and CRC-32 only)
 
 zig-jwt (JWT building and signing)
@@ -122,12 +121,12 @@ zig-jwt (JWT building and signing)
   Includes: zig-rsa (https://github.com/deatil/zig-rsa, Apache-2.0)
   Linked:   -Dauth=true
 
-upb (protobuf's C runtime) and utf8_range, from protobuf 36.2
+upb (protobuf's C runtime) and utf8_range, from protobuf 37.0
   Licence:  upb: BSD-3-Clause (text in part F). Copyright 2008 Google Inc.
             utf8_range: MIT. Copyright (c) 2019 Yibo Cai, Copyright 2022
             Google LLC
   Source:   https://github.com/protocolbuffers/protobuf (release tarball
-            v36.2): ruby/ext/google/protobuf_c/ruby-upb.c (upb amalgamated)
+            v37.0): ruby/ext/google/protobuf_c/ruby-upb.c (upb amalgamated)
             and third_party/utf8_range
   Linked:   -Dgrpc=true (the C ABI's gRPC server: protobuf <-> JSON with
             the consumer's descriptors); built by build/upb.zig
@@ -140,7 +139,7 @@ yyjson (JSON reader and writer)
 hiredis (RESP reader)
   Licence:  BSD-3-Clause (text in part F). Copyright (c) 2009-2011 Salvatore
             Sanfilippo, (c) 2010-2011 Pieter Noordhuis, and contributors
-  Source:   https://github.com/redis/hiredis (tag archive v1.5.0)
+  Source:   https://github.com/redis/hiredis (tag archive v1.5.1)
   Linked:   -Dredis=true
 
 pg.zig (PostgreSQL client)
@@ -173,12 +172,12 @@ buffer.zig (byte buffers; a dependency of pg.zig)
             pg.zig's build.zig.zon)
   Linked:   -Dpostgres=true
 
-SQLite 3.54.1 (the amalgamation: sqlite3.c, sqlite3.h)
+SQLite 3.55.0 (the amalgamation: sqlite3.c, sqlite3.h)
   Licence:  Public domain (the dedication at the top of sqlite3.c; no
             licence text to carry). Authors: D. Richard Hipp and the SQLite
             developers
-  Source:   https://sqlite.org/2026/sqlite-amalgamation-3540100.zip
-            (SHA3-256 92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30)
+  Source:   https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+            (SHA3-256 d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214)
   Linked:   -Dsqlite=true
 
 zig-sqlite (Zig bindings and driver for SQLite)
@@ -610,7 +609,7 @@ E. Apache License 2.0 (BoringSSL, fiat-crypto, grpc-proto, googleapis, zig-jwt, 
 -------------------------------------------------------------------------------------------------------------------------
 
 Copied verbatim from the LICENSE file of the pinned BoringSSL tree (commit
-22a0079b). That file also covers Go-licensed TLS test-suite code, which is
+ed9209cf). That file also covers Go-licensed TLS test-suite code, which is
 not compiled into BoringSSL and so is not reproduced here.
 
                                  Apache License
@@ -819,7 +818,7 @@ not compiled into BoringSSL and so is not reproduced here.
 F. BSD-3-Clause licence text (zstd, hiredis, protobuf's descriptor.proto, upb)
 -------------------------------------------------------------------------
 
-Copied verbatim from the LICENSE file of zstd 1.5.7.
+Copied verbatim from the LICENSE file of zstd 1.6.0.
 
 BSD License
 
@@ -852,7 +851,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Copied verbatim from the COPYING file of hiredis 1.5.0.
+Copied verbatim from the COPYING file of hiredis 1.5.1.
 
 Copyright (c) 2009-2011, Salvatore Sanfilippo <antirez at gmail dot com>
 Copyright (c) 2010-2011, Pieter Noordhuis <pcnoordhuis at gmail dot com>
@@ -888,7 +887,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 G. BSD-2-Clause licence text (lz4)
 ----------------------------------
 
-Copied verbatim from the lib/LICENSE file of lz4 1.10.0.
+Copied verbatim from the lib/LICENSE file of lz4 1.11.1.
 
 LZ4 Library
 Copyright (c) 2011-2020, Yann Collet

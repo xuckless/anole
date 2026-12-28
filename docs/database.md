@@ -501,7 +501,7 @@ drop them again.
 ## SQLite
 
 Built in with `-Dsqlite` (on in the `web` and `full` profiles). SQLite is
-compiled into your program (the amalgamation, 3.54.1, through Anole's fork
+compiled into your program (the amalgamation, 3.55.0, through Anole's fork
 of [zig-sqlite](https://github.com/vrischmann/zig-sqlite)): no server, no
 install, one file.
 

@@ -1,4 +1,4 @@
-//! upb, protobuf's C runtime, from the protobuf 36.2 release tarball
+//! upb, protobuf's C runtime, from the protobuf 37.0 release tarball
 //! (BSD-3-Clause; utf8_range MIT): the amalgamation the Ruby extension ships
 //! (ruby/ext/google/protobuf_c/ruby-upb.c, one file holding the wire format,
 //! reflection from descriptors and the proto3 JSON mapping) and

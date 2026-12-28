@@ -1,8 +1,7 @@
-//! ngtcp2 1.25.0 (QUIC transport, MIT) built from Anole's fork (xuckless/ngtcp2,
-//! branch `anole`: the v1.25.0 tag, the release's generated
-//! lib/includes/ngtcp2/version.h, and a patch that keeps a server's fallback
-//! connection ID across a migration right after a NAT rebinding), fetched as a
-//! GitHub archive of the pinned commit (a lazy dependency), plus ngtcp2's
+//! ngtcp2 1.26.0 (QUIC transport, MIT) built from Anole's fork (xuckless/ngtcp2,
+//! branch `anole`: the v1.26.0 tag, the release's generated
+//! lib/includes/ngtcp2/version.h, and the patches MAINTAINING.md lists),
+//! fetched at the pinned commit (a lazy dependency), plus ngtcp2's
 //! BoringSSL crypto helper (crypto/shared.c + crypto/boringssl/boringssl.c)
 //! as its own static library.
 //!
@@ -17,7 +16,7 @@
 //! build/boringssl.zig instead of allyourcodebase/boringssl's `ssl` + `crypto` artifacts.
 const std = @import("std");
 
-/// lib/*.c from ngtcp2 1.25.0 lib/CMakeLists.txt (46 files; no assembly, no generated code).
+/// lib/*.c from ngtcp2 1.26.0 lib/CMakeLists.txt (46 files; no assembly, no generated code).
 pub const sources = [_][]const u8{
     "ngtcp2_pkt.c",
     "ngtcp2_conv.c",

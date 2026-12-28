@@ -5,6 +5,18 @@ breaking changes are listed anyway.
 
 ## Unreleased
 
+### Security
+
+- **zstd 1.6.0** fixes CVE-2026-124851 (low): a crafted frame made streaming decompression return up to 64 KiB of earlier buffer contents. Anole stream-decodes zstd in request bodies, client responses and Kafka batches.
+- **BoringSSL ed9209cf** fixes CVE-2026-35189 (low): a crafted certificate made verification allocate memory quadratically. It affects TLS clients, and servers that verify client certificates.
+- Brotli 1.2.1 (CVE-2026-111497, in the decoder), lz4 1.11.1 (GHSA-mp7c-mfw2-9h8h, in partial block decoding) and SQLite 3.55.0 (CVE-2026-119586, in the command-line shell) fix code Anole does not call.
+
+### Changed
+
+- HTTP/3 runs on ngtcp2 1.26.0 and nghttp3 1.19.0, with fixes to probe retransmission, path validation and closing a connection early in the handshake.
+- Also updated: libdeflate 1.27, hiredis 1.5.1, upb from protobuf 37.0.
+- With the new BoringSSL, a TLS server picks the key-exchange group by its own preference order instead of the client's.
+
 ### Fixed
 
 - **HTTP/2: HEADERS after the head of a CONNECT stream reset it** (PROTOCOL_ERROR; RFC 9113 §8.5), as nghttp2 1.71 does; they were taken as trailers. In the client, a 2xx answer to CONNECT, 204 included, opens a tunnel without a length, and any other answer keeps its `content-length` check.

@@ -13,14 +13,14 @@ that happens promptly.
 | HTTP core (from dusty) | src/http/core | Anole code since 2026-10-20; see "The HTTP core" below |
 | HTTP/2 (codecs, core, server engine, client) | src/http/core/h2 | Anole code, translated from nghttp2 1.70.0, checked against master e167f9a4 (2026-12-13); no nghttp2 dependency since M6 (the xuckless/nghttp2 fork stays up, not archived; its last pin was 0f8bc1c) |
 | BoringSSL | build.zig.zon | upstream commit tarball, compiled by `build/boringssl.zig` |
-| ngtcp2 1.25.0 | build.zig.zon | commit of the xuckless/ngtcp2 fork, branch `anole` (git URL) |
-| nghttp3 1.18.0 | build.zig.zon | commit of the xuckless/nghttp3 fork, branch `anole` (tarball) |
-| zlib-ng, zstd, Brotli, yyjson, hiredis, lz4 1.10.0 | build.zig.zon | upstream release tag tarballs (lz4: `-Dkafka`, built by `build/lz4.zig`) |
-| libdeflate 1.26 | build.zig.zon | upstream release tag tarball (`-Dlibdeflate`, built by `build/libdeflate.zig`; the source list follows nilo's build.zig, MIT) |
+| ngtcp2 1.26.0 | build.zig.zon | commit of the xuckless/ngtcp2 fork, branch `anole` (git URL) |
+| nghttp3 1.19.0 | build.zig.zon | commit of the xuckless/nghttp3 fork, branch `anole` (tarball) |
+| zlib-ng, zstd, Brotli, yyjson, hiredis, lz4 1.11.1 | build.zig.zon | upstream release tag tarballs (lz4: `-Dkafka`, built by `build/lz4.zig`) |
+| libdeflate 1.27 | build.zig.zon | upstream release tag tarball (`-Dlibdeflate`, built by `build/libdeflate.zig`; the source list follows nilo's build.zig, MIT) |
 | zig-protobuf | build.zig.zon | commit of the xuckless/zig-protobuf fork, branch `anole`; it pins protoc per platform |
 | websocket-zig, zig-jwt, zig-sqlite | build.zig.zon | commits of the xuckless forks, branch `anole` |
 | pg.zig | build.zig.zon | commit of the xuckless/pg.zig fork, branch `anole` (git URL) |
-| SQLite 3.54.1 | build.zig.zon | sqlite.org amalgamation zip, compiled by `build/sqlite.zig` |
+| SQLite 3.55.0 | build.zig.zon | sqlite.org amalgamation zip, compiled by `build/sqlite.zig` |
 | translate-c | build.zig.zon | commit on its `zig-0.17.x` branch |
 
 `tools/advisories.py` holds a second copy of the C libraries' versions, so it
@@ -96,10 +96,7 @@ Run it by hand with `GH_TOKEN=$(gh auth token) tools/advisories.py`.
      h2spec (147/147 over h2c and TLS). The differential tests replay what
      nghttp2 answered (`h2/testdata/vectors`, README there).
    - **ngtcp2** comes from the fork too: the tag, the release's generated
-     `lib/includes/ngtcp2/version.h`, and a patch that keeps a server's
-     fallback connection ID across a migration right after a NAT rebinding
-     (`conn_stop_pv_keep`, with `test_ngtcp2_conn_server_migration_after_nat_rebinding`),
-     and one that makes a server PTO in the Initial space reclaim two
+     `lib/includes/ngtcp2/version.h`, and a patch that makes a server PTO in the Initial space reclaim two
      packets as the client's does (`conn_write_pkt`, with
      `test_ngtcp2_conn_server_initial_pto_reclaim`; without it a ServerHello
      split over two packets stalls quic-go's lossy handshakes), and one that

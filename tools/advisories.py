@@ -19,22 +19,22 @@ import urllib.request
 # build.zig.zon). nghttp2 is not here any more (removed at M6; the HTTP/2
 # codecs and core are Anole's own, translated from 1.70.0): its advisories
 # are still worth reading for logic bugs the translation could share.
-# ngtcp2 comes from the xuckless fork: v1.25.0 plus its patches (pinned
-# by git URL); nghttp3 too: v1.18.0 plus nghttp3_conn_add_extra_setting.
+# ngtcp2 comes from the xuckless fork: v1.26.0 plus its patches (pinned
+# by git URL); nghttp3 too: v1.19.0 plus nghttp3_conn_add_extra_setting.
 VERSIONED = {
-    "ngtcp2": ("ngtcp2/ngtcp2", "1.25.0", r"xuckless/ngtcp2#b70d6d98d90be1af793af704bdf66b97df8dd7f1"),
-    "nghttp3": ("ngtcp2/nghttp3", "1.18.0", r"xuckless/nghttp3/archive/de4bcb905eca28cdfe0e6ef4280b355e1c29660d"),
+    "ngtcp2": ("ngtcp2/ngtcp2", "1.26.0", r"xuckless/ngtcp2#f1a84f085023df3264826b10d7a73d306d15b048"),
+    "nghttp3": ("ngtcp2/nghttp3", "1.19.0", r"xuckless/nghttp3/archive/dd0d1ce0f789b976376c4d1d0640009a4a54d602"),
     "zlib-ng": ("zlib-ng/zlib-ng", "2.3.3", r"zlib-ng/archive/refs/tags/2\.3\.3\.tar"),
-    "zstd": ("facebook/zstd", "1.5.7", r"zstd/archive/refs/tags/v1\.5\.7\.tar"),
-    "brotli": ("google/brotli", "1.2.0", r"brotli/archive/refs/tags/v1\.2\.0\.tar"),
-    "libdeflate": ("ebiggers/libdeflate", "1.26", r"libdeflate/archive/refs/tags/v1\.26\.tar"),
-    "lz4": ("lz4/lz4", "1.10.0", r"lz4/archive/refs/tags/v1\.10\.0\.tar"),
+    "zstd": ("facebook/zstd", "1.6.0", r"zstd/archive/refs/tags/v1\.6\.0\.tar"),
+    "brotli": ("google/brotli", "1.2.1", r"brotli/archive/refs/tags/v1\.2\.1\.tar"),
+    "libdeflate": ("ebiggers/libdeflate", "1.27", r"libdeflate/archive/refs/tags/v1\.27\.tar"),
+    "lz4": ("lz4/lz4", "1.11.1", r"lz4/archive/refs/tags/v1\.11\.1\.tar"),
     "yyjson": ("ibireme/yyjson", "0.13.0", r"yyjson/archive/refs/tags/0\.13\.0\.tar"),
-    "hiredis": ("redis/hiredis", "1.5.0", r"hiredis/archive/refs/tags/v1\.5\.0\.tar"),
+    "hiredis": ("redis/hiredis", "1.5.1", r"hiredis/archive/refs/tags/v1\.5\.1\.tar"),
 }
 BORINGSSL = re.compile(r"google/boringssl/archive/([0-9a-f]{40})\.tar")
 # SQLite: (version, pattern that must match the amalgamation's pin).
-SQLITE = ("3.54.1", r"sqlite\.org/2026/sqlite-amalgamation-3540100\.zip")
+SQLITE = ("3.55.0", r"sqlite\.org/2026/sqlite-amalgamation-3550000\.zip")
 # CVEs NVD matches to every SQLite version because SQLite is only the
 # platform in their configurations, not the vulnerable product.
 NVD_IGNORE = {
