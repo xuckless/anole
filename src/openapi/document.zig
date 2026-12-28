@@ -363,13 +363,12 @@ fn uniqueId(a: Allocator, e: Entry, used_ids: *std.StringHashMapUnmanaged(u32)) 
         return base;
     };
     while (true) {
-        try used_ids.put(a, base, n + 1);
-        const candidate = try std.fmt.allocPrint(a, "{s}_{d}", .{ base, n + 1 });
-        if (used_ids.get(candidate) == null) {
-            try used_ids.put(a, candidate, 1);
-            return candidate;
-        }
-        n = used_ids.get(candidate).?;
+        n += 1;
+        const candidate = try std.fmt.allocPrint(a, "{s}_{d}", .{ base, n });
+        if (used_ids.contains(candidate)) continue;
+        try used_ids.put(a, base, n);
+        try used_ids.put(a, candidate, 1);
+        return candidate;
     }
 }
 

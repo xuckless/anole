@@ -271,6 +271,17 @@ test "name clash, and rename" {
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"User\"") != null);
 }
 
+test "an explicit operationId in a suffix's place does not stop the next free one" {
+    var app = try server_mod.App.init(alloc, .{ .executors = .exact(1) });
+    defer app.deinit();
+    app.get("/a", handlers.doc(.{ .operation_id = "getX" }, secret));
+    app.get("/b", handlers.doc(.{ .operation_id = "getX_2" }, secret));
+    app.get("/c", handlers.doc(.{ .operation_id = "getX" }, secret));
+    const doc = try app.openapiDocument(alloc);
+    defer alloc.free(doc);
+    try std.testing.expect(std.mem.indexOf(u8, doc, "\"getX_3\"") != null);
+}
+
 // ------------------------------------------------------------------ serving
 
 test "served when allowed: the document and the page" {
