@@ -120,7 +120,11 @@ Run it by hand with `GH_TOKEN=$(gh auth token) tools/advisories.py`.
      `test_ngtcp2_conn_server_path_challenge_while_paced`; without it the
      first packet to a client's new port after a NAT rebinding can be an
      ACK, and the interop runner's rebind-port case, which wants the
-     challenge first, fails with go-x-net and aioquic).
+     challenge first, fails with go-x-net and aioquic), and one that does
+     the same for a PATH_CHALLENGE while the congestion window is full, as
+     it often is once a rebinding has reset it (the same function, with
+     `test_ngtcp2_conn_server_path_challenge_while_cwnd_limited`; without
+     it the rebind-port case fails now and then with ngtcp2's client).
      On a new tag: drop a patch if upstream fixed its bug (run its test
      against the new tag), otherwise rebase it on a new branch, run ngtcp2's
      unit tests, commit the new `version.h`, merge into `anole`, and pin the

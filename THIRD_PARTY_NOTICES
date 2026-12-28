@@ -61,8 +61,9 @@ ngtcp2 1.26.0 (QUIC), including its BoringSSL crypto helper
             both PATH_CHALLENGE probes of a validation round the same data,
             following a client whose address changes during the
             handshake, and writing a new path's PATH_CHALLENGE before an
-            ACK while pacing holds data back)
-  Pinned:   commit f1a84f085023df3264826b10d7a73d306d15b048 of the fork
+            ACK while pacing or a full congestion window holds data
+            back)
+  Pinned:   commit 1a6b79214752576d8b26fa1f721c3d834a847eb4 of the fork
   Includes: lib/ngtcp2_pcg.c (PCG random number generator,
             Copyright 2014-2019 Melissa O'Neill and the PCG Project
             contributors, Apache-2.0 OR MIT, used under MIT), compiled in

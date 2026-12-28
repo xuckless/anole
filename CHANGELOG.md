@@ -41,6 +41,7 @@ breaking changes are listed anyway.
 - **Several `Cookie` headers over HTTP/1.1 are all read**, joined as over HTTP/2 and HTTP/3.
 - **HTTP client:** a second `ClientResponse.reader()` is `error.BodyReaderTaken`, not an assertion, and an upload that fails to finish no longer returns its connection to the pool.
 - **Circuit breaker:** two failed probes are one step of backoff, and a lost race admits no extra probe.
+- **HTTP/3:** after a client's address changed (a NAT rebinding), the server could hold back the check of the new address until its earlier packets were acknowledged. It now goes out first (xuckless/ngtcp2 patch).
 - **WebSocket:** a frame length in a longer form than it needs is refused with 1002 (RFC 6455 5.2).
 - **gRPC and Connect:** a response whose end or status cannot be written is reset instead of looking complete.
 - **Response cache:** every `Cache-Control` and `Vary` header of a response counts, not only the first.
