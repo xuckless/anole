@@ -43,6 +43,11 @@ The store client must come from the same app (`app.postgres(...)`,
 
 ## Handlers
 
+`app.jobs` returns an `*anole.jobs.Client`, the type to give the field in your
+state. A handler is `fn (*anole.jobs.Job, Args) !void`, with the server's state
+first on a server with state. The `*Job` stands in for the request in database
+calls: `try app.db.exec(job, "DELETE FROM sessions WHERE expired", .{})`.
+
 A handler returns an error to retry with backoff (default: 20 tries, 15 s
 doubling to 6 h, equal jitter). Inside it:
 
