@@ -39,7 +39,8 @@ pub const HostPort = struct { host: []const u8, port: u16 };
 pub fn parseHostPort(text: []const u8) HostPort {
     if (std.mem.startsWith(u8, text, "[")) {
         const close = std.mem.indexOfScalar(u8, text, ']') orelse return .{ .host = text, .port = 9092 };
-        if (close + 1 >= text.len or text[close + 1] != ':') return .{ .host = text, .port = 9092 };
+        if (close + 1 == text.len) return .{ .host = text[1..close], .port = 9092 };
+        if (text[close + 1] != ':') return .{ .host = text, .port = 9092 };
         const port = std.fmt.parseInt(u16, text[close + 2 ..], 10) catch return .{ .host = text, .port = 9092 };
         if (port == 0) return .{ .host = text, .port = 9092 };
         return .{ .host = text[1..close], .port = port };
@@ -548,4 +549,7 @@ test "kafka: host:port parsing takes bracketed IPv6 and defaults the port to 909
     try std.testing.expectEqualStrings("::1", b.host);
     try std.testing.expectEqual(@as(u16, 9094), b.port);
     try std.testing.expectEqual(@as(u16, 9092), parseHostPort("localhost").port);
+    const c = parseHostPort("[::1]");
+    try std.testing.expectEqualStrings("::1", c.host);
+    try std.testing.expectEqual(@as(u16, 9092), c.port);
 }
