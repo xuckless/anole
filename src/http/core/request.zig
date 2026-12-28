@@ -1822,7 +1822,7 @@ test "Request.cookies: parse cookies from header" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    const raw_request = "GET /test HTTP/1.1\r\nCookie: session=abc123; user=john\r\n\r\n";
+    const raw_request = "GET /test HTTP/1.1\r\nCookie: session=abc123; user=john\r\nAccept: */*\r\ncookie: theme=dark\r\n\r\n";
     var reader = try fixedMessageReader(arena.allocator(), raw_request);
 
     var req: Request = .{
@@ -1841,6 +1841,7 @@ test "Request.cookies: parse cookies from header" {
     const cookies = req.cookies();
     try std.testing.expectEqualStrings("abc123", cookies.get("session").?);
     try std.testing.expectEqualStrings("john", cookies.get("user").?);
+    try std.testing.expectEqualStrings("dark", cookies.get("theme").?);
     try std.testing.expectEqual(null, cookies.get("missing"));
 }
 
