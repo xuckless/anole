@@ -539,8 +539,7 @@ pub const Client = struct {
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, m: *Msg) anyerror!void {
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), m);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), m);
                 }
                 return handler(m);
             }
@@ -990,4 +989,22 @@ test "Msg.bind: a payload that does not fit, or breaks a rule, is ValidationFail
     try std.testing.expectError(error.ValidationFailed, m.bind(Job));
     m.payload = "not json";
     try std.testing.expectError(error.InvalidJsonBody, m.bind(Job));
+}
+
+test "nats: subscribe and JetStream handlers compile, with the server's state and without" {
+    const Server = @import("../root.zig").Server;
+    const State = struct {};
+    const H = struct {
+        fn msg(_: *Msg) !void {}
+        fn stated(_: *State, _: *Msg) !void {}
+        fn pulled(_: *jetstream.JsMsg) !void {}
+        fn statedPull(_: *State, _: *jetstream.JsMsg) !void {}
+        fn probe(app: *Server(State), c: *Client) !void {
+            try c.handle(app, "s", .{}, msg);
+            try c.handle(app, "s", .{}, stated);
+            try c.js().consume(app, "s", "c", .{}, pulled);
+            try c.js().consume(app, "s", "c", .{}, statedPull);
+        }
+    };
+    _ = &H.probe;
 }

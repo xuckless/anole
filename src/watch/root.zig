@@ -748,13 +748,12 @@ pub const Watch = struct {
     /// server's state first). Before `start`.
     pub fn handle(self: *Watch, server: anytype, opts: HandleOptions, comptime handler: anytype) !void {
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
-        const with_state = Info.params.len == 2;
+        const with_state = Info.param_types.len == 2;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, ev: *Event) anyerror!void {
                 if (with_state) {
-                    const P = Info.params[0].type.?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), ev);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), ev);
                 }
                 return handler(ev);
             }
@@ -1279,4 +1278,18 @@ test "watch: the feeds and the change stream compile" {
             c_stream.deinit();
         }
     }
+}
+
+test "watch: handle compiles, with the server's state and without" {
+    const Server = @import("../root.zig").Server;
+    const State = struct {};
+    const H = struct {
+        fn bare(_: *Event) !void {}
+        fn stated(_: *State, _: *Event) !void {}
+        fn probe(app: *Server(State), w: *Watch) !void {
+            try w.handle(app, .{}, bare);
+            try w.handle(app, .{}, stated);
+        }
+    };
+    _ = &H.probe;
 }

@@ -545,6 +545,22 @@ pub const Client = struct {
         return T.job;
     }
 
+    /// Why `F` is not a handler for jobs of `Args`, or null. The state's type
+    /// is the compiler's to check, at the call.
+    fn handlerProblem(comptime F: type, comptime Args: type) ?[]const u8 {
+        const expected = @typeName(F) ++ " is not a job handler for " ++ @typeName(Args) ++
+            ": it takes (*anole.jobs.Job, the args), with the server's state first on a server with state";
+        const info = switch (@typeInfo(F)) {
+            .@"fn" => |f| f,
+            else => return expected,
+        };
+        const n = info.param_types.len;
+        if (n != 2 and n != 3) return expected;
+        // A null type is `anytype`.
+        if ((info.param_types[n - 2] orelse *Job) != *Job or (info.param_types[n - 1] orelse Args) != Args) return expected;
+        return null;
+    }
+
     /// `args`' type declares `pub const job: Kind`; serialized with std.json.
     pub fn enqueue(self: *Client, c: anytype, args: anytype, opts: EnqueueOptions) Error!Enqueued {
         const def = comptime kindOf(@TypeOf(args));
@@ -775,6 +791,7 @@ pub const Client = struct {
     pub fn handle(self: *Client, server: anytype, comptime Args: type, opts: root.HandleOptions, comptime handler: anytype) !void {
         _ = opts;
         const def = comptime kindOf(Args);
+        if (comptime handlerProblem(@TypeOf(handler), Args)) |problem| @compileError(problem);
         const Info = @typeInfo(@TypeOf(handler)).@"fn";
         const with_state = Info.param_types.len == 3;
         const state: ?*anyopaque = if (with_state) @ptrCast(server.server.ctx) else null;
@@ -782,8 +799,8 @@ pub const Client = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 const args = try job.bind(Args);
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job, args);
+                    // Typed as the server's state, so a handler that asks for another type does not compile.
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job, args);
                 }
                 return handler(job, args);
             }
@@ -800,8 +817,7 @@ pub const Client = struct {
         const Tramp = struct {
             fn run(ctx: ?*anyopaque, job: *Job) anyerror!void {
                 if (with_state) {
-                    const P = Info.param_types[0].?;
-                    return handler(@as(P, @ptrCast(@alignCast(ctx.?))), job);
+                    return handler(@as(@TypeOf(server.server.ctx), @ptrCast(@alignCast(ctx.?))), job);
                 }
                 return handler(job);
             }
@@ -1981,4 +1997,33 @@ test "jobs: settle plan and label" {
         }
     };
     try HeldStub.run(T.check);
+}
+
+test "jobs: handle gives the handler the server's state" {
+    const Ping = struct {
+        n: u32 = 0,
+        pub const job: Kind = .{ .name = "ping" };
+    };
+    const State = struct { seen: u32 = 0 };
+    const T = struct {
+        fn ping(state: *State, _: *Job, args: Ping) !void {
+            state.seen = args.n;
+        }
+        fn raw(_: *State, _: *Job) !void {}
+    };
+
+    var state: State = .{};
+    var app = try anole.Server(State).init(std.testing.allocator, .{ .executors = .exact(1) }, &state);
+    defer app.deinit();
+    const jobs = try app.jobs(.{ .store = .memory, .run = .manual });
+    try jobs.handle(&app, Ping, .{}, T.ping);
+    try jobs.handleRaw(&app, .{ .name = "raw" }, .{}, T.raw);
+    var t = try anole.testing.client(&app);
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: anole.db.Ctx = .{ .io = app.io(), .arena = arena.allocator() };
+    _ = try jobs.enqueue(&c, Ping{ .n = 7 }, .{});
+    _ = try jobs.step(&c);
+    try std.testing.expectEqual(7, state.seen);
 }

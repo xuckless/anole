@@ -59,6 +59,22 @@ and `expectViolation(field, code)` for a 422 problem document. A failed
 expectation prints what was got (the status and the first 2 KiB of the body)
 and returns a test error. Deinit every response.
 
+## Cookies and sessions
+
+The client keeps no cookies. To stay signed in, send back the cookie the login
+answered with:
+
+```zig
+var login = try t.post("/login", .{ .json = .{ .name = "ada", .password = "test-password" } });
+defer login.deinit();
+const set = login.header("Set-Cookie").?;
+const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?]; // name=value
+
+var me = try t.get("/me", .{ .headers = &.{.{ "Cookie", cookie }} });
+defer me.deinit();
+try me.expectStatus(.ok);
+```
+
 ## Streams
 
 ```zig

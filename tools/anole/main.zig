@@ -176,24 +176,29 @@ pub const NewArgs = struct {
     force: bool = false,
 };
 
-pub const ArgError = error{ MissingDir, UnknownOption, MissingValue, ConflictingDependency, ExtraArgument };
+pub const ArgError = error{ Help, MissingDir, UnknownOption, MissingValue, ConflictingDependency, ExtraArgument };
 
 /// Parses the arguments after `new`.
 pub fn parseNewArgs(args: []const []const u8) ArgError!NewArgs {
-    return parseArgs(args, true);
+    var at: usize = 0;
+    return parseArgs(args, true, &at);
 }
 
 /// Parses the arguments after `init`: the directory is the current one.
 pub fn parseInitArgs(args: []const []const u8) ArgError!NewArgs {
-    return parseArgs(args, false);
+    var at: usize = 0;
+    return parseArgs(args, false, &at);
 }
 
-fn parseArgs(args: []const []const u8, comptime want_dir: bool) ArgError!NewArgs {
+/// `at` is left on the argument an error is about.
+fn parseArgs(args: []const []const u8, want_dir: bool, at: *usize) ArgError!NewArgs {
     var out: NewArgs = .{ .dir = if (want_dir) "" else "." };
     var have_dir = !want_dir;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
+        at.* = i;
+        if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) return error.Help;
         if (std.mem.eql(u8, a, "--template") or std.mem.eql(u8, a, "--anole") or std.mem.eql(u8, a, "--anole-path")) {
             i += 1;
             if (i == args.len) return error.MissingValue;
@@ -204,7 +209,7 @@ fn parseArgs(args: []const []const u8, comptime want_dir: bool) ArgError!NewArgs
             out.no_fetch = true;
         } else if (std.mem.eql(u8, a, "--force")) {
             out.force = true;
-        } else if (std.mem.startsWith(u8, a, "--")) {
+        } else if (std.mem.startsWith(u8, a, "-")) {
             return error.UnknownOption;
         } else if (!have_dir) {
             out.dir = a;
@@ -223,14 +228,22 @@ fn newCommand(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, mode: 
     defer gpa.free(list);
     for (args, list) |a, *out| out.* = a;
     const cmd_name = if (mode == .new) "new" else "init";
-    const parsed = (if (mode == .new) parseNewArgs(list) else parseInitArgs(list)) catch |err| {
-        std.debug.print("anole {s}: {s}\n\n{s}", .{ cmd_name, switch (err) {
+    var at: usize = 0;
+    const parsed = parseArgs(list, mode == .new, &at) catch |err| {
+        const problem = switch (err) {
+            error.Help => {
+                try say(io, "{s}", .{new_help});
+                return 0;
+            },
             error.MissingDir => "give a directory: anole new <dir>",
             error.UnknownOption => "unknown option",
             error.MissingValue => "an option is missing its value",
             error.ConflictingDependency => "--anole and --anole-path cannot be used together",
             error.ExtraArgument => if (mode == .new) "one directory only" else "init works in the current directory; it takes no directory",
-        }, new_help });
+        };
+        // The argument itself, when the mistake is one argument.
+        const named = err == error.UnknownOption or err == error.MissingValue;
+        std.debug.print("anole {s}: {s}{s}{s}\n\n{s}", .{ cmd_name, problem, if (named) ": " else "", if (named) list[at] else "", new_help });
         return exit_usage;
     };
 
@@ -725,6 +738,12 @@ test "anole new: arguments parse with defaults, and each mistake is refused by n
     try testing.expectError(error.ConflictingDependency, parseNewArgs(&.{ "app", "--anole", "main", "--anole-path", "../anole" }));
     try testing.expectError(error.MissingDir, parseNewArgs(&.{"--force"}));
     try testing.expectError(error.UnknownOption, parseNewArgs(&.{ "app", "--bogus" }));
+    // Never taken for the directory's name.
+    try testing.expectError(error.UnknownOption, parseNewArgs(&.{"-x"}));
+    for ([_][]const u8{ "-h", "--help" }) |help| try testing.expectError(error.Help, parseNewArgs(&.{help}));
+    var at: usize = 0;
+    try testing.expectError(error.UnknownOption, parseArgs(&.{ "app", "--template=full" }, true, &at));
+    try testing.expectEqual(1, at);
     try testing.expectError(error.MissingValue, parseNewArgs(&.{ "app", "--template" }));
     try testing.expectError(error.ExtraArgument, parseNewArgs(&.{ "a", "b" }));
 }
