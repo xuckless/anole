@@ -631,9 +631,9 @@ pub const Client = struct {
         var origin_buf: [300]u8 = undefined;
         const origin = originOf(ep.url, &origin_buf);
         var permit: ?resilience.Breaker.Permit = null;
-        var breaker: ?*resilience.Breaker = null;
-        if (self.options.breaker != null and origin.len > 0) {
-            breaker = try self.breakers.get(self.io, origin);
+        const breaker: ?*resilience.Breaker = if (self.options.breaker != null and origin.len > 0) try self.breakers.get(self.io, origin) else null;
+        defer if (breaker) |b| b.release();
+        if (breaker != null) {
             const now_ns = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
             permit = breaker.?.allow(now_ns);
             if (permit == null) {

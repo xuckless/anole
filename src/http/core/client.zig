@@ -1915,6 +1915,7 @@ pub const Client = struct {
             const key = breakerKey(&key_buf, uri, info.protocol, info.port, options.unix_socket_path);
             breaker = try bs.get(self.io, key);
         }
+        defer if (breaker) |b| b.release();
         var ctx: AttemptCtx = .{ .client = self, .state = state, .deadline = deadline, .attempt_timeout = if (retry) |r| r.attempt_timeout else null };
         const policy: resilience.Policy = .{
             .retry = retry,
